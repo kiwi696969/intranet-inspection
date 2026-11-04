@@ -18,6 +18,26 @@ htmlcov/
 *.db-shm
 snapshots/
 reports/
+alerts/
+
+# ===== 安全红线：以下内容一律不得提交 =====
+# 巡检结果库含目标主机名、IP、账号、日志原文，属于内网敏感数据
+findings.db
+inspect.db
+# 真实环境的配置含 SMTP 密码、webhook 密钥
+.env
+.env.*
+*.pem
+*.key
+*_rsa
+secrets.yaml
+secrets.yml
+config/local*.yaml
+config/prod*.yaml
+config/*.local.yaml
+# 快照归档含原始日志，等同日志泄露
+*.snapshot
+*.snap.tar.gz
 
 # 编辑器
 .vscode/

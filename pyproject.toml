@@ -1,8 +1,10 @@
 [project]
-name = "inspect"
+name = "intranet-inspection"
 version = "0.1.0"
-description = "内网安全巡检与日志告警系统"
+description = "内网安全巡检与日志告警系统 —— 只读、离线、告警带证据链的轻量级巡检工具"
+readme = "README.md"
 requires-python = ">=3.10"
+keywords = ["security", "audit", "log-analysis", "intranet", "compliance"]
 dependencies = [
     "typer>=0.12",
     "rich>=13.7",
