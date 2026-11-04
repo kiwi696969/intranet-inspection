@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+dist/
+build/
+
+# 测试
+.pytest_cache/
+.coverage
+htmlcov/
+
+# 工具运行产物
+*.db
+*.db-wal
+*.db-shm
+snapshots/
+reports/
+
+# 编辑器
+.vscode/
+.idea/
+.DS_Store

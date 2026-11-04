@@ -1,0 +1,74 @@
+# 巡检配置示例 —— 第 2 周由 A 用 Pydantic 定义 schema
+# 优先级：命令行 > 环境变量 > 本文件 > 内置默认值
+
+tool:
+  version: 0.1.0
+  dry_run: true          # 影子模式：只记录不发送告警，内网灰度必开
+
+engine:
+  max_workers: 8         # 并发上限，别把生产机 IO 打满
+  task_timeout: 60       # 单个检查项超时（秒），防止卡死拖垮整轮
+  incremental: true      # 增量巡检开关
+
+cache:
+  db_path: ./inspect.db  # SQLite WAL 状态库
+
+targets:
+  log_sources:
+    - name: auth
+      path: /var/log/auth.log
+      format: syslog
+    - name: nginx_access
+      path: /var/log/nginx/access.log
+      format: nginx
+  baseline_paths:
+    - /etc/passwd
+    - /etc/shadow
+    - /etc/ssh/sshd_config
+    - /usr/bin
+  whitelist:
+    - /usr/bin/updatedb   # 已知的合法变更，避免天天报
+
+rules:
+  - id: ssh_brute_force
+    enabled: true
+    level: high
+    threshold:
+      failed_attempts: 10   # 窗口内失败次数
+      window_minutes: 5
+    compliance:             # 等保 2.0 条款 ID，由 C 维护映射表
+      - "8.1.4.1"
+    description: 短时间大量 SSH 登录失败
+
+  - id: suid_unexpected
+    enabled: true
+    level: high
+    compliance:
+      - "8.1.4.2"
+    description: 出现基线之外的 SUID 程序
+
+  - id: file_integrity
+    enabled: true
+    level: medium
+    baseline: /etc/passwd
+    compliance:
+      - "8.1.4.3"
+    description: 关键文件哈希与基线不一致
+
+alert:
+  dedup_window_minutes: 60   # 同一指纹在此窗口内只发一次
+  channels:
+    - type: file
+      path: ./alerts/
+    - type: jsonl
+      path: ./alerts/alerts.jsonl
+    # - type: smtp
+    #   host: mail.internal
+    #   to: [soc@internal]
+    # - type: syslog
+    #   host: 127.0.0.1
+    #   port: 514
+
+report:
+  output_dir: ./reports/
+  template: default
