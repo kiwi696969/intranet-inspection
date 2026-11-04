@@ -36,7 +36,7 @@ for lineno, line in ctx.reader.iter_lines("/var/log/auth.log"): ...
 
 ## 二、数据模型
 
-四个模型定义在 `src/inspect/models.py`，**改动需全员评审**。
+四个模型定义在 `src/intranet_inspection/models.py`，**改动需全员评审**。
 
 ### Event —— 标准化事件
 
@@ -89,7 +89,7 @@ for lineno, line in ctx.reader.iter_lines("/var/log/auth.log"): ...
 
 ## 三、Reader 协议
 
-定义在 `src/inspect/context.py`。
+定义在 `src/intranet_inspection/context.py`。
 
 ```python
 class Reader(Protocol):
@@ -107,6 +107,25 @@ class Reader(Protocol):
 
 **checker 只依赖协议，不认识具体实现。** 这是回放能力的技术前提。
 
+### Reader 的边界：只认本地文件系统
+
+`FileReader` 的实现范围**仅限** `os` / `pathlib` 能直接访问的路径。
+
+**禁止**在 `Reader` 内引入 SSH、SMB、HTTP 等任何远程协议或客户端库。三条理由：
+
+1. **违背 C-3 单机可部署**——引入 `paramiko` 等于要求目标机开放 22 端口并让巡检器持有凭据，现场很可能拿不到授权
+2. **违背 C-2 只读**——远程连接天然携带写入与命令执行能力，工具的攻击面被无谓放大
+3. **破坏可测试性**——只有本地文件才能用 pytest 的 `tmp_path` 造 fixture，一旦依赖远程，单测就无法离线运行
+
+多主机的日志归集由**部署环节**的 `rsync` 完成（见 `docs/lab.md` §3），巡检器看到的只是一个普通目录：
+
+```
+/opt/lab/logs/ubuntu/auth.log
+/opt/lab/logs/metasploitable/auth.log
+```
+
+若将来确有远程采集需求，应作为独立于 `Reader` 的 `collector` 组件实现，**不属于本次交付范围**。
+
 ---
 
 ## 四、Checker 协议
@@ -118,7 +137,7 @@ class Checker(Protocol):
     def run(self, ctx: Context) -> list[Finding]: ...
 ```
 
-注册方式（`src/inspect/registry.py`）：
+注册方式（`src/intranet_inspection/registry.py`）：
 
 ```python
 @register
@@ -138,15 +157,15 @@ class SshBruteForce:
 
 | 目录 | 归属 | 内容 |
 |---|---|---|
-| `src/inspect/models.py` `context.py` `registry.py` `cli.py` | A | 契约层，改动需评审 |
-| `src/inspect/config/` | A | 配置解析、schema 校验、热加载 |
-| `src/inspect/engine/` | A | 线程池调度、超时隔离、状态缓存 |
-| `src/inspect/reader/` | B | FileReader / SnapshotReader |
-| `src/inspect/preprocess/` | B | 清洗、归一化、字段抽取 |
-| `src/inspect/checks/` | B 主，全员可加 | 各检查项实现 |
-| `src/inspect/alert/` | C | 多通道输出、分级、去重 |
-| `src/inspect/compliance/` | C | 等保条款映射、合规矩阵 |
-| `src/inspect/report/` | C | Jinja2 模板、报告生成 |
+| `src/intranet_inspection/models.py` `context.py` `registry.py` `cli.py` | A | 契约层，改动需评审 |
+| `src/intranet_inspection/config/` | A | 配置解析、schema 校验、热加载 |
+| `src/intranet_inspection/engine/` | A | 线程池调度、超时隔离、状态缓存 |
+| `src/intranet_inspection/reader/` | B | FileReader / SnapshotReader |
+| `src/intranet_inspection/preprocess/` | B | 清洗、归一化、字段抽取 |
+| `src/intranet_inspection/checks/` | B 主，全员可加 | 各检查项实现 |
+| `src/intranet_inspection/alert/` | C | 多通道输出、分级、去重 |
+| `src/intranet_inspection/compliance/` | C | 等保条款映射、合规矩阵 |
+| `src/intranet_inspection/report/` | C | Jinja2 模板、报告生成 |
 | `tests/` | 全员 | 各人对自己模块写测试 |
 
 ---
