@@ -75,6 +75,12 @@ class Finding:
     found_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     def __post_init__(self) -> None:
+        if not isinstance(self.level, Severity):
+            raise ValueError(
+                f"Finding[{self.rule_id}].level 必须是 Severity 枚举，"
+                f"收到 {type(self.level).__name__}={self.level!r}；"
+                f"请用 Severity.HIGH 而不是字符串 \"high\""
+            )
         if not self.evidence.is_complete():
             raise ValueError(
                 f"Finding[{self.rule_id}] 证据不完整："
