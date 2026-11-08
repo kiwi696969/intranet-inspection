@@ -3,8 +3,9 @@
 运行于内网的轻量级安全巡检工具，零外网依赖。对主机日志、文件完整性、配置合规做周期性巡检，
 输出**可解释告警（证据链）**与**等保 2.0 合规证据**，支持**快照回放**与**增量巡检**。
 
-> 当前状态：第 2 周（M2 收尾）· 契约 v1.1 已冻结，配置解析与校验层完成，
-> B 的日志读取 / 预处理 / 哈希校验已合入主干，332 个用例通过。巡检引擎（M4）未接入。
+> 当前状态：第 4 周 · 契约 v1.2 已冻结 · B 的 M1–M5 全部合入（reader / preprocess /
+> checks / baseline / snapshot 回放），442 个用例通过。**巡检引擎（并发调度）仍未接入**，
+> `inspect run` 目前只做配置校验与规模汇报，不执行任何检查项。
 
 ## 文档索引
 
@@ -73,8 +74,16 @@ intranet-inspection/
 ```bash
 inspect config validate              # 校验：schema + format 白名单 + 规则 + 覆盖合并
 inspect config show                  # 打印生效配置（默认值/文件/环境变量/命令行合并后）
-inspect run                          # M2 阶段：校验 + 加载 + 摘要输出（引擎 M4 接入）
+inspect checkers                     # 列出已注册的检查项（导入 checks 包时自动发现）
+inspect baseline show                # 查看哈希基线：文件数、创建时间、被跳过的路径
+inspect baseline accept --roots /etc --dry-run   # 升级后先预览会接受哪些变更
+inspect baseline accept --roots /etc --reason "apt upgrade openssh" --operator kiwi
+inspect run                          # 校验 + 加载 + 摘要输出（引擎 M4 接入）
 ```
+
+> `baseline accept` 是**运维唯一的安全出口**：包管理器升级后 `/usr/bin` 下几十个文件哈希全变，
+> 没有"确认这批变更是合法的"的命令，运维只会把规则关掉。所以它默认要 `--dry-run` 预览，
+> 真写时追加一行审计（谁 / 何时 / 为什么 / 旧新哈希）。
 
 三条约定：
 

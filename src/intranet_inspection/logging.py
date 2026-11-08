@@ -48,6 +48,13 @@ def setup(
         sh = logging.StreamHandler(sys.stderr)
         sh.setFormatter(fmt)
         root.addHandler(sh)
+    else:
+        # quiet 模式必须挂一个 NullHandler，**不能只是"不加 handler"**。
+        # 原因：`propagate = False` + 零 handler 时，logging 会回落到
+        # `logging.lastResort`（一个 WARNING 级别的 stderr handler），
+        # 于是 `--quiet` 照样往 stderr 吐 WARNING。
+        # （A 于 11-08 在 pytest 9 下实测到 LEAKED-TO-STDERR，这个文件是 v1 他写的。）
+        root.addHandler(logging.NullHandler())
 
     if logfile:
         path = Path(logfile)

@@ -42,7 +42,11 @@ def test_logger_keeps_already_prefixed_name():
 def test_setup_is_idempotent():
     ilog.setup(quiet=True)
     ilog.setup(quiet=True)
-    assert len(logging.getLogger(ilog.ROOT_NAME).handlers) == 0
+    # 注意：quiet 下**必须有**一个 NullHandler。早期断言"handlers == 0"把 bug 写成了预期：
+    # 零 handler + propagate=False 会让 logging 回落到 lastResort，WARNING 照样漏到 stderr。
+    handlers = logging.getLogger(ilog.ROOT_NAME).handlers
+    nulls = [h for h in handlers if isinstance(h, logging.NullHandler)]
+    assert len(nulls) == 1, f"quiet 模式应恰好挂 1 个 NullHandler，实际 {handlers}"
 
 
 def test_setup_emits_to_stderr(capsys):

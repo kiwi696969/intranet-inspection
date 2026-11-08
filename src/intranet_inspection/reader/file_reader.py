@@ -285,22 +285,29 @@ class FileReader:
 
     # --------------------------------------------------------- 扩展能力
 
-    def expand_sources(self, sources: Sequence[str]) -> list[str]:
-        """把单文件 / 目录 / 通配符三种日志源写法统一展开成文件列表（FR-2.1）。
+    def expand_sources(self, sources: Sequence[str], *, missing: str = "warn") -> list[str]:
+        """把单文件 / 目录 / 通配符三种写法统一展开成文件列表（FR-2.1）。
 
-        目录按递归遍历处理（``/var/log/nginx`` 下的归档也一并纳入）；
-        不存在的源不抛异常，只记一条告警 —— 缺一份日志不该让整轮巡检失败。
+        ``missing`` 决定"路径不存在"时怎么办，三种取值各有明确用途：
+
+        - ``"warn"``（默认）：记一条告警后跳过。日志源用它 —— 缺一份日志要留痕
+        - ``"skip"``：**静默**跳过。基线采集用它 —— Ubuntu 22.04 没有
+          ``/etc/rc.local``、最小化安装没有 ``/var/spool/cron``、容器里没有
+          ``/etc/crontab``，这些是发行版差异，不是故障，每轮刷警告会淹没真正的告警
+        - ``"raise"``：抛 :class:`ReaderError`。仅用于"这份文件必须有"的显式场景
         """
+        if missing not in {"warn", "skip", "raise"}:
+            raise ValueError(f"missing 只能是 warn/skip/raise，收到 {missing!r}")
         collected: list[str] = []
         seen: set[str] = set()
         for source in sources:
-            for resolved in self._expand_one(source):
+            for resolved in self._expand_one(source, missing=missing):
                 if resolved not in seen:
                     seen.add(resolved)
                     collected.append(resolved)
         return collected
 
-    def _expand_one(self, source: str) -> list[str]:
+    def _expand_one(self, source: str, *, missing: str = "warn") -> list[str]:
         real = self._resolve(source)
         if any(ch in source for ch in _GLOB_CHARS):
             return self.glob(source)
@@ -309,7 +316,10 @@ class FileReader:
             return [self._logical(Path(f)) for f in files]
         if real.is_file():
             return [self._logical(real)]
-        self._warn(f"日志源不存在或不可读，已跳过：{source}")
+        if missing == "raise":
+            raise ReaderError(f"路径不存在或不可读：{source}")
+        if missing == "warn":
+            self._warn(f"路径不存在或不可读，已跳过：{source}")
         return []
 
     def iter_sources(self, sources: Sequence[str]) -> Iterator[tuple[str, int, str]]:

@@ -35,6 +35,10 @@ class LogSource:
     candidates: tuple[str, ...]
     optional: bool = False
     fmt: str = "syslog"
+    #: 该日志源所属主机。多主机归集（rsync 到本地目录）时用它补上主机维度：
+    #: syslog 行内有 host，Web/auditd 日志没有，不配就会全落到 "localhost"，
+    #: 多机结果混在一起分不清来源。取值优先级见 ``preprocess.pipeline``。
+    host: str | None = None
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -54,6 +58,7 @@ class LogSource:
             candidates=candidates,
             optional=bool(item.get("optional", False)),
             fmt=str(item.get("format", "syslog")),
+            host=(item.get("host") or None),
         )
 
 

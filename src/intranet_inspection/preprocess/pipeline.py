@@ -77,10 +77,12 @@ class Preprocessor:
         self.host_default = host_default
         self.stats = PreprocessStats()
         self._last_ts: datetime | None = None
+        self._source_host: str | None = None
 
     def iter_events(self, reader: FileReader, source: LogSource) -> Iterator[Event]:
         self.stats = PreprocessStats()
         self._last_ts = None
+        self._source_host = source.host
 
         coverage = reader.track_source(source)
         if coverage.path is None:
@@ -185,7 +187,10 @@ class Preprocessor:
         event = Event(
             ts=ts.astimezone(UTC),
             source=source_name,
-            host=parsed.host or self.host_default,
+            # 优先级：日志行内的 host（syslog/JSON 自带）> 配置里 log_sources[].host
+            # （多主机归集用）> 默认 localhost。Web / auditd 日志行内没有 host，
+            # 不配第二级就会全部落到 localhost，多机结果混在一起。
+            host=parsed.host or self._source_host or self.host_default,
             fields=fields,
             raw=raw if raw is not None else text.splitlines()[0],
             locator=f"{path}:{lineno}",

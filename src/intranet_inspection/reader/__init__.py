@@ -19,6 +19,15 @@
 from .encoding import DEFAULT_ENCODING_CHAIN, DecodeReport, decode_bytes, detect_encoding
 from .file_reader import FileReader, ReaderError, ReadStats
 from .rotation import RotationInfo, RotationWatcher, group_rotations
+from .snapshot import (
+    MANIFEST_NAME,
+    SNAPSHOT_VERSION,
+    SnapshotEntry,
+    SnapshotError,
+    SnapshotManifest,
+    SnapshotReader,
+    create_snapshot,
+)
 from .sources import (
     STATUS_MISSING,
     STATUS_OK,
@@ -39,6 +48,13 @@ __all__ = [
     "ReaderError",
     "RotationInfo",
     "RotationWatcher",
+    "MANIFEST_NAME",
+    "SNAPSHOT_VERSION",
+    "SnapshotEntry",
+    "SnapshotError",
+    "SnapshotManifest",
+    "SnapshotReader",
+    "create_snapshot",
     "SourceCoverage",
     "STATUS_MISSING",
     "STATUS_OK",

@@ -306,3 +306,43 @@ def test_statistics_shape(config_factory):
     assert stats["total"] == 2
     assert stats["active"] == 1
     assert stats["excluded"] == 1
+
+
+UNIMPLEMENTED_CHECKER = """
+schema: rule.v1
+rules:
+  - id: suid_unexpected
+    name: 基线外 SUID
+    level: high
+    checker: suid_scan
+    params: {}
+"""
+
+
+def test_unimplemented_checker_warns(config_factory):
+    """规则引用了没实现的 checker 必须出声。
+
+    静默不执行的表现是"报告里没有这一项"，运维会读成"没问题" ——
+    与"配置写错键名静默失效"是同一类危险。
+    """
+    rules = _load(config_factory, {"builtin.yaml": UNIMPLEMENTED_CHECKER})
+    hit = [w for w in rules.warnings if "suid_scan" in w]
+    assert hit, rules.warnings
+    assert "尚未实现" in hit[0]
+    assert "suid_unexpected" in hit[0]
+
+
+def test_unimplemented_checker_silent_when_disabled(config_factory):
+    """规则被关掉时不提醒：它本来就不执行，提醒只是噪音。"""
+    rules = _load(
+        config_factory,
+        {"builtin.yaml": UNIMPLEMENTED_CHECKER},
+        disabled=["suid_unexpected"],
+    )
+    assert not [w for w in rules.warnings if "suid_scan" in w]
+
+
+def test_implemented_checker_does_not_warn(config_factory):
+    """反例：已实现的 checker 不能误报，否则提示会被刷成噪音。"""
+    rules = _load(config_factory, {"builtin.yaml": BUILTIN_TWO})
+    assert not [w for w in rules.warnings if "尚未实现" in w]

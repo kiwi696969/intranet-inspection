@@ -134,3 +134,58 @@ def test_pipeline_stats_describe():
     list(pre.iter_events(FileReader(), _source("nginx_access.log", "nginx")))
     assert "lines=14" in pre.stats.describe()
     assert "events=14" in pre.stats.describe()
+
+
+# ------------------------------------------- log_sources[].host（A 于 11-08 提）
+
+
+def test_config_host_used_when_line_has_none():
+    """Web 访问日志行内没有主机名；不配 host 就全落到 localhost，多机结果分不清。"""
+    source = LogSource(
+        name="nginx_access",
+        candidates=(str(FIXTURES / "nginx_access.log"),),
+        fmt="nginx",
+        host="web-01",
+    )
+    events = list(Preprocessor().iter_events(FileReader(), source))
+    assert {e.host for e in events} == {"web-01"}
+
+
+def test_line_host_wins_over_config_host():
+    """syslog 行内有真实主机名时，行内优先（配置只是补空）。"""
+    source = LogSource(
+        name="auth",
+        candidates=(str(FIXTURES / "auth_ubuntu24.log"),),
+        fmt="syslog",
+        host="mis-configured",
+    )
+    events = list(Preprocessor().iter_events(FileReader(), source))
+    assert {e.host for e in events} == {"lab-ubuntu"}
+
+
+def test_default_host_still_localhost():
+    source = LogSource(
+        name="nginx_access",
+        candidates=(str(FIXTURES / "nginx_access.log"),),
+        fmt="nginx",
+    )
+    events = list(Preprocessor().iter_events(FileReader(), source))
+    assert {e.host for e in events} == {"localhost"}
+
+
+def test_two_hosts_same_source_name_are_distinguishable(tmp_path):
+    """多主机归集：同名逻辑源，不同 host 目录 → 事件能区分来源。"""
+    for host in ("web-01", "web-02"):
+        target = tmp_path / host / "access.log"
+        target.parent.mkdir(parents=True)
+        target.write_text(
+            '192.168.96.5 - - [08/Nov/2026:13:00:00 +0800] "GET / HTTP/1.1" 200 1 "-" "x"\n',
+            encoding="utf-8",
+        )
+
+    hosts = set()
+    for host in ("web-01", "web-02"):
+        source = LogSource(name="nginx_access", candidates=(f"{host}/access.log",), fmt="nginx", host=host)
+        events = list(Preprocessor().iter_events(FileReader(root=tmp_path), source))
+        hosts.update(e.host for e in events)
+    assert hosts == {"web-01", "web-02"}

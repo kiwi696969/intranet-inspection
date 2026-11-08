@@ -52,6 +52,9 @@ class Baseline:
     algorithm: str = "sha256"
     created_at: datetime = field(default_factory=lambda: datetime.now(UTC))
     version: int = 1
+    #: 本机不存在的基线路径。**采集时静默跳过，但必须留痕** ——
+    #: 不记下来的话，报告里"0 条高危"就分不清"没问题"还是"根本没查"。
+    missing_roots: list[str] = field(default_factory=list)
 
     def __len__(self) -> int:
         return len(self.entries)
@@ -61,6 +64,7 @@ class Baseline:
             "version": self.version,
             "algorithm": self.algorithm,
             "created_at": self.created_at.isoformat(),
+            "missing_roots": list(self.missing_roots),
             "entries": {path: entry.to_dict() for path, entry in sorted(self.entries.items())},
         }
 
@@ -85,12 +89,17 @@ class Baseline:
             algorithm=data.get("algorithm", "sha256"),
             created_at=datetime.fromisoformat(created) if created else datetime.now(UTC),
             version=int(data.get("version", 1)),
+            missing_roots=list(data.get("missing_roots") or []),
         )
 
     @classmethod
     def load(cls, path: str) -> "Baseline":
-        with open(path, "r", encoding="utf-8") as fh:
-            return cls.from_dict(json.load(fh))
+        """读基线文件。**文件不存在返回空基线**（首次运行属正常，不该崩）。"""
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                return cls.from_dict(json.load(fh))
+        except FileNotFoundError:
+            return cls()
 
 
 @dataclass
@@ -140,15 +149,28 @@ def collect_paths(
     roots: Iterable[str],
     *,
     whitelist: Sequence[str] = (),
+    on_missing: str = "skip",
+    missing_out: list[str] | None = None,
 ) -> list[str]:
-    """把文件/目录/通配符展开成文件清单（目录递归）。白名单在**采集阶段不生效**。"""
+    """把文件/目录/通配符展开成文件清单（目录递归）。白名单在**采集阶段不生效**。
+
+    ``on_missing="skip"``（默认）：路径不存在就静默跳过，只把根路径记进
+    ``missing_out``。基线路径天然跨发行版不同 —— Ubuntu 22.04 没有
+    ``/etc/rc.local``、最小化安装没有 ``/var/spool/cron``、容器里没有
+    ``/etc/crontab``。按"缺失即报错"实现的话，工具在大部分机器上直接起不来。
+    """
     collected: list[str] = []
     seen: set[str] = set()
     for root in roots:
-        for path in reader.expand_sources([root]):
+        before = len(collected)
+        for path in reader.expand_sources([root], missing=on_missing):
             if path not in seen:
                 seen.add(path)
                 collected.append(path)
+        if missing_out is not None and len(collected) == before:
+            # 展开后一个文件都没有 → 这个根要么不存在，要么是空目录，都记下来
+            if not reader.exists(root):
+                missing_out.append(root)
     return collected
 
 
@@ -161,12 +183,14 @@ def build_baseline(
 ) -> Baseline:
     """采集基线。读不到的单个文件跳过并计数，不让一个权限问题毁掉整份基线。"""
     baseline = Baseline(algorithm=algorithm)
-    for path in collect_paths(reader, roots, whitelist=whitelist):
+    missing: list[str] = []
+    for path in collect_paths(reader, roots, whitelist=whitelist, on_missing="skip", missing_out=missing):
         try:
             entry = hash_file(reader, path, algorithm=algorithm)
         except (ReaderError, OSError):
             continue
         baseline.entries[path] = entry
+    baseline.missing_roots = missing
     return baseline
 
 
@@ -180,7 +204,7 @@ def diff_baseline(
     """当前状态 vs 基线，给出三态差异。白名单在这里生效。"""
     roots = list(roots) if roots is not None else list(baseline.entries)
     current: dict[str, BaselineEntry] = {}
-    for path in collect_paths(reader, roots):
+    for path in collect_paths(reader, roots, on_missing="skip"):
         try:
             current[path] = hash_file(reader, path, algorithm=baseline.algorithm)
         except (ReaderError, OSError):
@@ -205,3 +229,107 @@ def diff_baseline(
     result.deleted.sort()
     result.modified.sort()
     return result
+
+
+# --------------------------------------------------------------- 基线确认（accept）
+
+
+@dataclass
+class AcceptReport:
+    """一次"确认变更并重置基线"的审计记录。
+
+    为什么需要这个动作（A 在 11-08 提的硬要求）：包管理器升级后 ``/usr/bin`` 下
+    几十个文件哈希全变，全量告警；如果工具不提供"确认这些变更是合法的，并把基线
+    重置到当前状态"的闭环，运维唯一的选择就是**把规则关掉** —— 那这个系统就白做了。
+    """
+
+    accepted_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    operator: str = ""
+    reason: str = ""
+    added: list[tuple[str, str]] = field(default_factory=list)
+    deleted: list[tuple[str, str]] = field(default_factory=list)
+    modified: list[tuple[str, str, str]] = field(default_factory=list)
+    missing_roots: list[str] = field(default_factory=list)
+    audit_path: str = ""
+
+    @property
+    def total(self) -> int:
+        return len(self.added) + len(self.deleted) + len(self.modified)
+
+    def describe(self) -> str:
+        return (
+            f"accepted added={len(self.added)} deleted={len(self.deleted)} "
+            f"modified={len(self.modified)} missing_roots={len(self.missing_roots)}"
+        )
+
+    def to_dict(self) -> dict:
+        return {
+            "accepted_at": self.accepted_at.isoformat(),
+            "operator": self.operator,
+            "reason": self.reason,
+            "added": [{"path": p, "digest": d} for p, d in self.added],
+            "deleted": [{"path": p, "old_digest": d} for p, d in self.deleted],
+            "modified": [{"path": p, "old_digest": o, "new_digest": n} for p, o, n in self.modified],
+            "missing_roots": list(self.missing_roots),
+        }
+
+
+def accept_changes(
+    baseline: Baseline,
+    reader: FileReader,
+    roots: Iterable[str] | None = None,
+    *,
+    whitelist: Sequence[str] = (),
+    reason: str = "",
+    operator: str = "",
+    audit_path: str | None = None,
+    dry_run: bool = False,
+) -> tuple[Baseline, AcceptReport]:
+    """确认当前状态为新的可信基线，并把这次确认写进审计日志。
+
+    返回 ``(新基线, 审计报告)``。``dry_run=True`` 只算差异、不写任何文件 ——
+    CLI 的"预览"用它，避免运维手一抖把真正的入侵也一起"确认"掉了。
+
+    审计日志写成 JSONL（追加），一行一次确认：谁、什么时候、为什么、接受了哪些变更。
+    等保检查时这张表就是"变更经过授权"的证据。
+    """
+    roots_list = list(roots) if roots is not None else list(baseline.entries)
+    new_missing: list[str] = []
+    fresh = build_baseline(
+        reader, roots_list, algorithm=baseline.algorithm, whitelist=whitelist
+    )
+    new_missing = list(fresh.missing_roots)
+
+    # 基线里不在本次 roots 范围的文件要保留，不能被"确认"顺手删掉
+    for path, entry in baseline.entries.items():
+        fresh.entries.setdefault(path, entry)
+
+    report = AcceptReport(
+        operator=operator,
+        reason=reason,
+        missing_roots=new_missing,
+        audit_path=audit_path or "",
+    )
+    for path, entry in fresh.entries.items():
+        old = baseline.entries.get(path)
+        if old is None:
+            report.added.append((path, entry.digest))
+        elif old.digest != entry.digest:
+            report.modified.append((path, old.digest, entry.digest))
+    for path, entry in baseline.entries.items():
+        if path not in fresh.entries:
+            report.deleted.append((path, entry.digest))
+
+    report.added.sort()
+    report.deleted.sort()
+    report.modified.sort()
+
+    if dry_run:
+        return baseline, report
+
+    if audit_path:
+        import json as _json
+
+        with open(audit_path, "a", encoding="utf-8") as fh:
+            fh.write(_json.dumps(report.to_dict(), ensure_ascii=False) + "\n")
+    return fresh, report

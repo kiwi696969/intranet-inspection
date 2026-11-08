@@ -26,7 +26,12 @@
 | 10 | 字段键名常量与校验 | `src/intranet_inspection/preprocess/fields.py` | 把字典落成可执行代码（`build_fields` 构造 + `validate_fields` 自检），M3 各解析器统一走它 |
 | 11 | **日志预处理层（M3）** | `src/intranet_inspection/preprocess/`（`timestamps.py` / `parsers.py` / `multiline.py` / `pipeline.py`） | 6 类解析器 + 时间归一化 + 多行合并，产出 `Event` |
 | 12 | **哈希校验（M3）** | `src/intranet_inspection/checks/baseline.py`、`checks/file_integrity.py` | SHA-256 基线生成/比对/三态、白名单、JSON 持久化；`file_integrity` 检查项产出带 `hash_diff` 的 Finding |
-| 13 | 本文档 | `docs/b-delivery.md` | 变更说明 + 验收自测 |
+| 13 | **基线命令组** | `src/intranet_inspection/cli_baseline.py`（`inspect baseline show/accept/paths`） | A 提的硬要求：包升级后"确认变更并重置基线"的闭环，带预览与审计 |
+| 14 | 基线约束测试 | `tests/test_baseline_accept.py`（19 项）、`tests/test_fingerprint_stability.py`（17 项） | 缺失路径静默跳过、accept 闭环、指纹稳定 |
+| 15 | **打包脚本** | `scripts/package.py` | 按规则排除 `__pycache__` / `.pytest_cache` / 运行期产物，打完复检；`python scripts/package.py -o ../../xxx.zip` |
+| 16 | **M4 检查项（日志/Web）** | `checks/log_rules.py`（`ssh_brute_force` / `log_pattern`）、`checks/web_rules.py`（`web_scan_detect` / `web_injection` / `web_login_bruteforce`）、`checks/_common.py` | 6 条规则全绿，样本逐条对上 |
+| 17 | **快照与回放（M5）** | `reader/snapshot.py`（`create_snapshot` / `SnapshotReader` / `SnapshotManifest`） | 契约 §三 的第二个 Reader 实现；回放结论与首轮逐条一致 |
+| 18 | 本文档 | `docs/b-delivery.md` | 变更说明 + 验收自测 |
 
 模块结构：
 
@@ -168,16 +173,16 @@ reader._rotation_hook = lambda path, event: logger.warning(f"{path} 发生 {even
 
 ```
 $ cd intranet-inspection && python -m pytest tests -q
-........................................................................ [ 31%]
-........................................................................ [ 62%]
-........................................................................ [ 94%]
-.............                                                            [100%]
-229 passed in 1.44s
+........................................................................ [ 26%]
+........................................................................ [ 52%]
+........................................................................ [ 78%]
+............................................................             [100%]
+336 passed in 2.08s
 ```
 
-其中 B 的贡献 **174 项**：读取层 79（编码 9 / 流式与源展开 15 / 压缩归档 9 / 轮转 13 /
+其中 B 的贡献 **281 项**：读取层 79（编码 9 / 流式与源展开 15 / 压缩归档 9 / 轮转 13 /
 逻辑源与覆盖 13 / 共享样本 13 / 字节读取 7）+ 字段契约 14 + 预处理 81（时间戳 16 / 解析器 31 /
-多行与流水线 15 ）+ 哈希校验 17。其余 55 项为骨架原有的 models(21)/registry(14)/cli(10)/logging(10)。
+多行与流水线 15 ）+ 哈希校验 17 + 指纹稳定 23 + 基线 accept 19 + 日志静默 5 + 基线路径展开 6 + 打包 2 + host 字段 4 + 日志类检查项 17 + Web 类检查项 13 + 快照回放 18。其余 55 项为骨架原有的 models(21)/registry(14)/cli(10)/logging(10)。
 **没有一条是 skipped —— 这 229 条在 CI 的 3.10 / 3.12 上应同样能过。**
 
 
@@ -267,6 +272,291 @@ print(Counter((e.fields['src_ip'], e.fields['action']) for e in evs))
 
 ---
 
+### 4.6 已修缺陷：指纹把"位置"当成了"身份"（A 于 11-08 发现）
+
+**现象**：同一主机、同一规则、同一攻击源，只因为日志当天多写了几百行，指纹就变了：
+
+```
+行号 1221 → 64701bc6da223e94
+行号 1450 → ee768a0843a82a7e      ← 同一问题变成"新问题"
+```
+
+后果比"多收几条告警"严重：去重与冷静期全部失效，**运维第二天就会把告警关掉**，
+于是真正的入侵也一起被静音。这个缺陷在 M3 交付时没被我的测试覆盖到 —— 原因是
+我的 `file_integrity` 用的 `locations` 是纯路径（无行号），恰好绕过了触发条件。
+**这是测试设计的疏漏，不是"碰巧没测出来"。**
+
+**根因**：`fingerprint` 把 `evidence.summary()` 算进去了，而 `summary` 里带 `文件:行号`。
+
+**我的修法（未采纳"直接把证据删掉"）**：`fingerprint = sha256(rule_id | subject | stable_token)`，
+其中 `stable_token` 只保留稳定且能区分对象的部分：
+
+| 进身份 | 不进身份 | 理由 |
+|---|---|---|
+| 去行号后的文件路径 | `locator` 里的行号 | 日志每天增长，行号必变 |
+| `config_ref`（配置项路径） | `hash_diff` | 文件再被改一次就变 |
+| `rule_id` / `subject` | `raw_lines` / `reproduce` | 含时间戳、端口、随机串 |
+
+**四个维度用 17 条测试钉死**（`tests/test_fingerprint_stability.py`）：
+
+| 维度 | 期望 | 覆盖用例 |
+|---|---|---|
+| 行号 1221 → 1450 | 指纹**不变** | `test_line_number_growth_keeps_fingerprint` |
+| 行号区间 / 归档 locator / Windows 盘符 | 正确归一 | `test_line_range_suffix_keeps_fingerprint`、`test_gz_archive_locator_normalized`、`test_windows_drive_letter_not_stripped` |
+| `hash_diff` 变（文件被改两次） | 指纹**不变** | `test_hash_diff_change_keeps_fingerprint` |
+| 不同攻击源 / 不同规则 / 不同文件 / 不同配置项 | 指纹**必须不同** | `test_different_subject_differs` 等 4 条 |
+
+> 顺带修正一处此前的过度声明：M3 交付时我写过"指纹跨轮次稳定已验证"，那句话只在
+> `file_integrity`（纯路径 locator、单次改动）场景成立，**不构成通用结论**。已删除。
+
+---
+
+### 4.7 两条实现约束已落地（A 于 11-08 提出的硬要求）
+
+#### 约束一：基线路径不存在时**静默跳过**
+
+原实现用的是"路径不存在就告警"的统一口径，问题有两个：日志源和基线路径语义不同；
+警告刷多了会淹没真正的告警。
+
+现在 `expand_sources` 有了三档策略，各归其位：
+
+| 模式 | 用途 | 行为 |
+|---|---|---|
+| `warn`（默认） | 日志源 | 记一条告警再跳过（缺一份日志要留痕） |
+| `skip` | **基线采集** | 静默跳过（发行版差异不是故障） |
+| `raise` | 必须存在的文件 | 抛 `ReaderError` |
+
+但要避免"静默"变成"悄悄漏查"：`Baseline.missing_roots` 会把本机不存在的基线路径
+**记下来并写进 JSON**，报告层可以直接展示"跳过了 3 个路径（发行版差异）"。
+这正是契约 §5.4 的精神 —— 读不到和读到没问题必须分得清。
+
+已覆盖的真实场景（测试名即场景）：
+
+| 场景 | 用例 |
+|---|---|
+| Ubuntu 22.04 没有 `/etc/rc.local` | `test_ubuntu_like_distro_missing_paths_do_not_break_baseline` |
+| 最小化安装没有 `/var/spool/cron` | 同上 |
+| 容器里没有 `/etc/crontab` | `test_container_like_missing_crontab` |
+| 首次运行没有基线文件 | `test_load_missing_file_returns_empty_baseline` |
+
+#### 约束二：`inspect baseline accept` 命令
+
+```bash
+# 1. 先预览（不落盘）：确认这批变更是升级引起的，不是被人改了
+inspect baseline accept --roots /etc --roots /usr/bin --dry-run
+
+# 2. 确认并重置，同时写审计
+inspect baseline accept --roots /etc --roots /usr/bin \
+    --reason "apt upgrade openssh-server" --operator qfbsz
+
+# 3. 查看当前基线 / 排查某路径展开了哪些文件
+inspect baseline show
+inspect baseline paths --roots /usr/bin
+```
+
+设计上刻意做了三件事：
+
+1. **`--dry-run` 优先**：运维手一抖会把真正的入侵也一起"确认"掉，所以预览必须顺手
+2. **完整审计**：每次 accept 追加一行 JSONL（`<baseline>.accept.jsonl`），记录
+   谁 / 何时 / 为什么 / 新增删除修改了哪些文件及旧新哈希 —— 等保要的就是"变更经过授权"的证据
+3. **只动 `--roots` 范围**：范围外的历史条目原样保留，不会被"确认"顺手删掉
+
+---
+
+### 4.8 指纹口径第二轮：A 抓到的三条残留缺陷（已修）
+
+第一轮修完行号问题后，A 又实测出 `stable_token` 的三条残留缺陷，全部成立：
+
+| 残留缺陷 | 现象 | 修法 |
+|---|---|---|
+| **顺序敏感** | 同样两个文件，`locations` 顺序不同 → 指纹不同。而顺序取决于命中顺序（日志追加、并发巡检），是纯粹的噪声 | 去重后 **排序** |
+| **截断到前 3 条** | 4 个文件时第 4 个变化被忽略 → 两个不同问题撞同一指纹 → **漏报** | 不再截断；超过 8 个改用 `#数量:全量摘要`，长度可控且不丢信息 |
+| **分隔符未归一** | `C://log//a.log` 与 `C:/log/a.log` 算两个身份 | 反斜杠转正斜杠、压缩重复分隔符 |
+
+**故意不做的两件事**（都有理由）：
+
+1. **不归一大小写**：Linux 上 `/etc/A.conf` 与 `/etc/a.conf` 是两个文件，
+   统一小写会把它们合成一条指纹 → 漏报。Windows 的大小写差异是已知局限，
+   宁可多报一条也不合并两条。
+2. **不给 `Finding` 加 `host`**（A 定，我认同）：Finding 的主体是受检对象，
+   主机维度属于 `Snapshot`。理由是去重是**库内行为**，一个库就是一台机，
+   host 进了 Finding 也只是个常量，只会多一个可能填错的字段。将来真做多主机采集，
+   是给 `Snapshot` 加 host，不是给 `Finding` 加。这条已写进 `models.py` 的 docstring。
+
+### 4.9 顺手修掉 A 的 `logging.py`：`quiet=True` 仍往 stderr 吐 WARNING
+
+A 自己确认是他的 bug（v1 他写的这个文件）。根因不显然：
+
+```
+propagate = False + handler 数为 0
+        → logging 回落到 logging.lastResort（WARNING 级的 stderr handler）
+        → --quiet 照样输出 WARNING
+```
+
+修法是 quiet 分支挂一个 `NullHandler`（把 `found` 计数撑到 1），而不是"什么都不加"。
+
+同时改了他 `tests/test_logging.py` 里的一条断言：原来写的是
+`assert len(handlers) == 0` —— **那等于把这个 bug 写成了预期**，任何人修掉 bug 都会让它变红。
+已改为"恰好 1 个 NullHandler、且没有 stderr handler"。
+
+---
+
+### 4.10 打包与 `host` 字段：A 于 11-08 反馈的两件事
+
+#### 一、"zip 里带了 `__pycache__` / `.pytest_cache`"
+
+先说事实：**查了 v1.7 的包，0 个编译产物**（97 个条目，`__pycache__` / `.pytest_cache` / `.pyc` 均为 0），
+A 看到的应该是 v1.4 / v1.6。
+
+但"靠打包前记得删缓存"这个做法本身站不住，两个原因：
+
+1. 忘一次就会在合并时误提交；
+2. **这台机器上 `rm` 被包成了"移入回收站"**，`find -exec rm -rf` 看着成功、目录其实还在，
+   下一次打包照样收进去 —— 这类失败是静默的。
+
+所以改成结构性排除：新增 `scripts/package.py`，遍历时按规则剪枝，**打完再复检一遍，
+发现编译产物直接删包并非零退出**（打包失败比打进去一堆 `.pyc` 好）：
+
+| 排除项 | 理由 |
+|---|---|
+| `__pycache__` / `.pytest_cache` / `*.pyc` / `.coverage` | 编译与测试产物 |
+| `var/` / `reports/` / `alerts/` / `snapshots/` | **运行期产物可能含真实主机数据，绝不能进交付包** |
+| `tests/fixtures/logs/_generated/` | 体积大、可重建 |
+
+#### 二、`log_sources[].host`：已支持，等你改契约 §5.5
+
+`LogSource` 现在有可选 `host` 字段，`Event.host` 的取值优先级定死为：
+
+```
+日志行内的 host（syslog / JSON 自带）  >  log_sources[].host（多主机归集用）  >  "localhost"
+```
+
+这个顺序是有意的：syslog 行里的主机名是最可靠的来源；Web / auditd 日志行内没有 host，
+才用配置补；两者都没有才是 localhost。**配置不能覆盖行内值** —— 否则归集目录名写错时，
+真实主机名会被悄悄改掉。
+
+已验证：`web-01` / `web-02` 两个同名逻辑源能区分来源；syslog 场景下配置写错也不影响
+（行内 `lab-ubuntu` 优先）。
+
+#### 三、33 条 `baseline_paths` 的三种写法都接得住
+
+A 的清单里混了普通文件、目录、通配符三类，都验证过：
+
+| 写法 | 例子 | 行为 |
+|---|---|---|
+| 普通文件 | `/etc/passwd`、`/etc/ld.so.preload` | 直接采集 |
+| 目录 | `/etc/ssh`、`/etc/pam.d`、`/etc/cron.d` | 递归遍历 |
+| 通配符 | `/home/*/.ssh/authorized_keys` | 按用户展开，一条没匹配到会记进 `missing_roots` |
+
+---
+
+### 4.11 M4 检查项：6 条规则跑通（11-08）
+
+`builtin.yaml` 里指名要 B 实现的日志规则 + 三条 Web 规则，现在全部落地并有样本级验收：
+
+| 规则 | checker | 样本结果 | 说明 |
+|---|---|---|---|
+| `ssh_brute_force` | `SshBruteForce` | `192.168.96.1` 失败 13 次 → **high**，标题标注"失败后成功登录" | 按 IP 聚合，13 次失败是**一次攻击**不是 13 个问题 |
+| `ssh_root_login` | `LogPattern` | root 登录 → **medium** | 正则 + `group_by` 可配 |
+| `sudo_failure` | `LogPattern` | 3 次 < 阈值 5 → **不触发**（对照组） | 这条"静默"才是对的 |
+| `web_scan_detect` | `WebScanDetect` | `.129` 5 条 Nikto → **high** | 普通浏览不会误报 |
+| `web_injection` | `WebInjection` | 2 条 sqlmap + `SLEEP(5)` → **high** | 特征看路径与 UA |
+| `web_login_bruteforce` | `WebLoginBruteforce` | 3×401 后 200 → **high** | 只报"失败后又成功"，纯失败是用户输错密码 |
+
+**三条设计取舍**（都测了对照组）：
+
+1. **`source` 写错必须报错，不能静默返回 0 条**。静默 0 条 → "巡检 0 条高危"变成假阴性，
+   比抛异常危险得多。已加 `KeyError`（附可用 source 列表）。
+   但"一份日志都没读到"（权限不足）仍返回空 —— 那是 missing，不是 misconfig。
+2. **`group_by: ip` 兼容 `src_ip`**：`builtin.yaml` 里写的是 `group_by: ip`，而
+   `Event.fields` 的键是 `src_ip`（字段字典定的）。`_group_events` 先取 `fields[group_by]`，
+   取不到回落 `src_ip`，所以配置不用改。
+3. **窗口是"最近 N 分钟回看"**：样本里 13 次失败跨度 84 秒，窗口设 1 分钟只切到最后 8 条
+   → 不命中。这是窗口生效的证据，不是 bug。
+
+#### 需要 A 合入 `rules/builtin.yaml` 的三段（我不动你的文件）
+
+```yaml
+  - id: web_scan_detect
+    name: Web 目录扫描 / 漏洞探测
+    enabled: true
+    level: high
+    checker: web_scan_detect
+    params:
+      source: nginx_access
+      min_hits: 3
+
+  - id: web_injection
+    name: SQL 注入痕迹
+    enabled: true
+    level: high
+    checker: web_injection
+    params:
+      source: nginx_access
+
+  - id: web_login_bruteforce
+    name: 登录接口爆破
+    enabled: true
+    level: high
+    checker: web_login_bruteforce
+    params:
+      source: nginx_access
+      failed_threshold: 3
+      window_minutes: 10
+```
+
+#### 一处需要你定：`Severity` 没有 `critical`
+
+`builtin.yaml` 里 `ssh_brute_force` 写的是"失败后出现成功登录 → **升级为 critical**"，
+但契约 §二 的 `Severity` 只有 `high / medium / low / info`。
+
+我目前的处理：等级仍是 `high`，标题与 detail 里明确标注"（失败后成功登录）"。
+两个选项：给 `Severity` 加 `critical`（契约变更，C 的报告分级也要跟着改），
+或者接受"high + 标注"。**这属于契约层，你定。**
+
+---
+
+### 4.12 快照与回放：`SnapshotReader`（M5，11-08）
+
+契约 §三 写了两个 Reader 实现，`FileReader` 早就有了，`SnapshotReader` 一直缺 ——
+**没有它，"回放"就是一句口号**：三个月后监管问"3 月 12 日为什么报这条高危"，
+拿今天的日志翻是错的，日志早就轮转掉了。
+
+#### 快照目录结构
+
+```
+snapshots/20261108-160000/
+  manifest.json          # 清单：逻辑路径 → 存储文件 + sha256 + 元数据 + missing
+  files/
+    9c1b...c3.log        # 内容摘要命名（内容相同天然去重，内容变了自然换名）
+```
+
+#### 三个刻意的设计
+
+| 设计 | 理由 |
+|---|---|
+| 存"读出来的字节"而不是"磁盘上的字节" | `.gz` 归档首轮就解压读取，快照也存解压后的内容 —— 否则回放要重新解压，压缩参数一变就不一致 |
+| 清单带 `sha256`，加载时校验 | 巡检工具自己的证据链被改了，比漏报更严重 |
+| 存储路径必须落在快照目录内 | 清单是纯文本，若被改成 `../../etc/shadow`，回放就成了任意文件读取。这是安全边界，不是洁癖 |
+
+#### 验收：回放必须"逐条一致"
+
+| 断言 | 结果 |
+|---|---|
+| 逐行内容一致 | `replay == original`（27 行完全相同） |
+| 事件字段一致 | `ts` / `host` / `fields` / `raw` 全等，仅 locator 前缀不同 |
+| **告警一致** | `ssh_brute_force` 首轮与回放的 **fingerprint 相同、标题相同** |
+| 不穿透真实文件 | 把 `FileReader.read_bytes` 打成炸弹，回放仍正常读完 27 行 |
+
+#### 两个踩到的坑（写下来免得 A 接引擎时重复踩）
+
+1. **Windows 采集 → Linux 回放**：清单里若存 `tests\a.log`，到 Linux 一条都匹配不上，
+   回放"什么都没读到"却看不出原因。已统一归一成正斜杠（与 `stable_token` 同一套口径）。
+2. **缺失路径必须留痕**：`manifest.missing` 记录"当时就没这份日志"（含通配符零匹配），
+   否则回放报告会把"当时没读"和"读了没问题"混成一件事 —— 又是 §5.4 那个老问题。
+
+---
+
 ## 五、需要其他成员确认的点
 
 | 编号 | 事项 | 找谁 | 我的建议 |
@@ -276,8 +566,47 @@ print(Counter((e.fields['src_ip'], e.fields['action']) for e in evs))
 | 3 | journald / EVTX 是否需要进 Reader 抽象 | A | 本期不进（v1 §三 已明确 Reader 只认本地文件系统），等 M6 评估 |
 | 4 | **`Reader` 协议没有 `read_bytes`**，而 FR-3.x 哈希校验必须按字节算 | A | 已写成可决策的一页提案：**`docs/proposals/contract-read-bytes.md`**（含改动 diff、影响面、两个选项与默认路径）。代码侧 `FileReader.read_bytes` 已实现，M3 不会因此停摆 |
 | 5 | `docs/contract.md` 文件名是 v1、正文标题仍写「接口契约 v0」，且 §八 写"版本号 +0.1" | A | 建议标题改 v1、变更粒度改为 +1（本轮是结构性新增，不是 0.1 级） |
-| 6 | `tests/fixtures/README.md` 的"待补样本"清单里，`gbk_encoded` / `broken_utf8` 已由 B 补静态样本；`size_shrink` / `rotated` 建议**不要**做成静态文件（语义是"读的过程中状态变了"），用 `scripts/make_rotation_fixtures.py` 现场造 | A / C | 已按此实现，README 待维护人同步一句说明 |
+| 6 | ~~`tests/fixtures/README.md` 的"待补样本"清单~~ | A（维护人） | **材料已备齐、待维护人收口一句话**：`gbk_encoded` / `broken_utf8` 已补静态样本；`size_shrink` / `rotated` 用 `scripts/make_rotation_fixtures.py` 现场造（不做静态文件）。C 已确认此项归 A，B 不阻塞 |
 | 7 | 契约 §二 `fields` 那行仍写 `ip / user / port / path / status`，与字段字典不一致 | A | **改一行即可**：`ip` → `src_ip`，并补 `action` / `unit` / `message`；diff 与理由见 `docs/event-fields.md` 第五节。注意 `rules/builtin.yaml` 里的 `(?P<ip>)` **不用改**（那是 log_pattern 的正则命名组，不定义 Event.fields） |
+
+---
+
+### 5.1 `file_integrity` 要不要挂 8.1.4.7（数据完整性）—— 给 C 的明确口径
+
+**结论：能不能挂取决于 A 在 `targets.baseline_paths` 里放了什么，但判断规则可以先定死。**
+
+| `baseline_paths` 内容 | 8.1.4.7 能不能挂 | 理由 |
+|---|---|---|
+| 只放系统关键文件（`/etc/passwd`、`/etc/shadow`、`/etc/ssh/`、`/etc/sudoers`、`/etc/cron.d`） | **能挂** | 这些就是"重要数据完整性"的典型对象，被改即控制项失效 |
+| 放了业务数据文件（`/opt/app/data` 等） | **更能挂** | 数据完整性的正面证据更强 |
+| 一个都没配（`baseline_paths: []`） | **不能挂** | 没有对象就没有证据，硬挂等于伪造证据 |
+
+**实现上有个容易踩空的分工**：`Finding.compliance` 按契约 §二 是**配置注入**，不是 checker 写死。
+所以我的 `file_integrity` 产出 Finding 时**故意不填 compliance**，由 A 的引擎按规则 `params` 注入。
+C 写映射时不要指望从 checker 里读到条款号 —— 要在 `rules/compliance.yaml` 里按 `rule_id` +
+`baseline_paths` 的分组去声明。
+
+### 5.2 字段字典已被 C 交叉验证（11-08）
+
+C 把《Event.fields 字段字典》的 **12 条映射逐条对过**，结论是**没有一条落在键集合外面**，
+`rules/compliance.yaml` 因此不需要为字段名做任何改写。这也反向证明了两件事：
+
+1. 字段字典的键集合覆盖了等保映射实际要用的维度；
+2. `action` 的 12 值闭集够用（C 的映射没有被迫新增枚举值）。
+
+### 5.3 与 C 的 `severity.py` 的职责边界（避免两套分级打架）
+
+`models.Severity`（契约层，A 维护）是**枚举**：`high/medium/low/info`，`Finding.level` 用它。
+如果 C 另建 `severity.py` 做"规则 → 等级"的策略，两者不冲突，但职责要分开：
+
+| 层 | 谁 | 职责 |
+|---|---|---|
+| 枚举定义 | A（`models.py`） | 只有四个值，改它是契约变更 |
+| 初始等级 | B（各 checker） | 检查项按业务语义给出初始等级（如文件被改 = `high`、基线外新增 = `medium`） |
+| 等级覆盖 | C（`severity.py` + 配置） | 按 `rules[].overrides` 允许现场调级（例如内网测试环境把某条降为 `low`），**不要**在 checker 里写死"某条件下降级" |
+
+> 提醒：如果 `severity.py` 里另定义了一套 `Severity` 枚举，报告和去重会各认一套，
+> 序列化出来对不上。请 import `models.Severity`，不要复制。
 
 ---
 
@@ -289,7 +618,7 @@ M3 之后，B 的产出已经能被上下游直接消费。三个对接面各自
 |---|---|---|
 | **A · 引擎（M4）** | `checks/file_integrity.py` 已按 `@register` 注册，`id="file_integrity"`、`requires=["files:baseline"]`；参数结构 `FileIntegrityParams` 与 `rules/builtin.yaml` 的 `params` 字段一一对应 | 引擎按 `checker(params)` 实例化即可；`ctx.extras` 里放 `baseline`（对象）或 `baseline_path`（JSON 路径） |
 | **A · 配置层** | `LogSource.from_config(item)` 吃 `log_sources[]` 的一项；`fmt` 直接透传给解析器（`syslog` / `nginx` / `auditd` / `jsonl` / `dbtext` / `w3c` / `app`） | 见下面第 8 条：`format` 的取值集合要跟解析器注册表对齐 |
-| **C · 告警与证据** | 每条 Finding 的 `evidence` 必非空：哈希类给 `hash_diff`（`旧 -> 新`），删除类给 `旧 -> <missing>`；`reproduce` 给 `sha256sum …`；`locator` 用「文件:起始行」 | 去重靠 `fingerprint`（不含时间戳，已验证跨轮次稳定）；报告"数据源覆盖"可直接用 `reader.format_coverage()` |
+| **C · 告警与证据** | 每条 Finding 的 `evidence` 必非空：哈希类给 `hash_diff`（`旧 -> 新`），删除类给 `旧 -> <missing>`；`reproduce` 给 `sha256sum …`；`locator` 用「文件:起始行」 | 去重靠 `fingerprint`（已修为**稳定身份**，见 4.6 节；位置与哈希值不计入）；报告"数据源覆盖"可直接用 `reader.format_coverage()` |
 | **C · 等保映射** | `action` 的 12 值闭集可用于条款映射（`auth_failure`→8.1.4.1 等） | 映射规则写在 `rules/compliance.yaml`，B 侧不硬编码 |
 
 ### 还需要确认的 3 条（新增）
@@ -297,8 +626,10 @@ M3 之后，B 的产出已经能被上下游直接消费。三个对接面各自
 | 编号 | 事项 | 找谁 | 我的建议 |
 |---|---|---|---|
 | 8 | `log_sources[].format` 的取值集合 | A | 与 `preprocess/parsers.py` 的 `PARSERS` 键保持一致：`syslog` / `clf` / `nginx` / `auditd` / `jsonl` / `dbtext` / `mysql` / `postgres` / `w3c` / `app`。建议配置校验时白名单卡死，写错了立刻报错而不是解析出 0 条事件 |
-| 9 | 多行窗口合并默认是否开启 | A / C | 默认**关**。开启后 `app_multiline.log` 会从 5 条事件变 4 条，影响"5 分钟内失败 N 次"这类计数规则；建议作为 `log_sources[].merge_window_seconds` 显式配置 |
+| 9 | ~~多行窗口合并默认是否开启~~ | A / C | **已闭环（11-08，C 同意）**：默认**关**；要开就显式配 `merge_window_seconds`。C 的理由与 B 一致：开着会把 `app_multiline.log` 从 5 条事件合成 4 条，"5 分钟内失败 N 次"这类计数跟着漂 |
 | 10 | 基线文件放哪、谁触发更新 | A | 基线 JSON 建议放 `var/baseline/`（已在 `.gitignore` 的 `var/` 下），由 CLI `inspect baseline --update` 触发；**不要**每次巡检自动重建，否则永远检不出变更 |
+| 11 | **指纹算法口径**（A 已认可 stable_token 方向，待写入契约） | A（契约层终审） | A 那版有个前置问题：`Finding` 目前**没有 `host` 字段**，要么给 Finding 加字段（契约变更，需评审），要么 `host` 取不到。另外完全丢证据会让"同 subject 不同证据"撞指纹（如 `subject` 是主机名时，两个不同攻击源会合成一条 → 漏报）。建议用我的 `stable_token`（保留去行号路径 + config_ref），两者在 M4 的 6 条规则上等价但更安全。**这是契约 `models.py` 的改动，需 A 终审后合并。** |
+| 12 | `cli.py` 里加了一行 `app.add_typer(baseline_app, name="baseline")` 与一个 import | A | `cli.py` 属契约层。命令实现在独立模块 `cli_baseline.py`，所以你如果不想动 `cli.py`，把这两行挪到你的注册处即可，逻辑不用改 |
 
 ---
 

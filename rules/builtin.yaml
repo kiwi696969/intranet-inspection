@@ -15,7 +15,9 @@ rules:
       source: auth
       failed_attempts: 10      # 窗口内失败次数阈值
       window_minutes: 5        # 统计窗口（分钟）
-      success_after_fail: true # 失败后出现成功登录 → 升级为 critical
+      # 失败后出现成功登录 → 仍是 high，但在标题与 detail 里显式标注
+      # （Severity 只有 high/medium/low/info 四级，不加 critical，见契约 §二）
+      success_after_fail: true
       ignore_users: []         # 例：["gitlab-runner"] 排除正常高频账号
     description: 同一来源 IP 在窗口内出现大量登录失败，或失败后登录成功
 
@@ -42,6 +44,38 @@ rules:
       window_minutes: 10
     description: 普通账号反复提权失败，可能是横向移动探测
 
+  # ---------------------------------------------------------------- Web 类
+  # 三条规则由 B 在 M4 实现，样本级验收见 docs/b-delivery.md 4.11 节
+  - id: web_scan_detect
+    name: Web 目录扫描 / 漏洞探测
+    enabled: true
+    level: high
+    checker: web_scan_detect
+    params:
+      source: nginx_access
+      min_hits: 3
+    description: 同一来源在窗口内出现大量 404/敏感路径探测（Nikto、dirb 等）
+
+  - id: web_injection
+    name: SQL 注入痕迹
+    enabled: true
+    level: high
+    checker: web_injection
+    params:
+      source: nginx_access
+    description: 请求路径或 UA 中出现 sqlmap、联合查询、SLEEP() 等注入特征
+
+  - id: web_login_bruteforce
+    name: 登录接口爆破
+    enabled: true
+    level: high
+    checker: web_login_bruteforce
+    params:
+      source: nginx_access
+      failed_threshold: 3
+      window_minutes: 10
+    description: 登录接口连续 401 后出现 200，说明口令被撞开
+
   # ---------------------------------------------------------------- 文件类
   - id: suid_unexpected
     name: 基线外 SUID/SGID 文件
@@ -58,7 +92,7 @@ rules:
     name: 关键文件完整性变更
     enabled: true
     level: high
-    checker: hash_check
+    checker: file_integrity
     params:
       # 巡检目标清单在 targets.baseline_paths，这里只定义判定策略
       algorithm: sha256

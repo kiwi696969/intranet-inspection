@@ -16,6 +16,7 @@ from typing import Optional
 import typer
 from rich.console import Console
 
+from .cli_baseline import baseline_app
 from .config.errors import ConfigError
 from .config.loader import check_config, load_config, parse_scalar
 
@@ -31,6 +32,8 @@ config_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(config_app, name="config")
+# `inspect baseline show/accept/paths`（B 维护，实现在 cli_baseline.py）
+app.add_typer(baseline_app, name="baseline")
 
 console = Console()
 
@@ -76,6 +79,7 @@ def version() -> None:
 @app.command()
 def checkers() -> None:
     """列出已注册的检查项。"""
+    from . import checks  # noqa: F401  导入即触发 @register 自动发现
     from . import registry
 
     ids = registry.ids()

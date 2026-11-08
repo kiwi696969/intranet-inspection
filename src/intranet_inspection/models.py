@@ -3,10 +3,30 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
+
+
+#: locator 尾部的行号（含区间）：`/var/log/auth.log:1221`、`a.log.2.gz:37-40`
+_LOCATOR_LINE_SUFFIX = re.compile(r":\d+(?:-\d+)?$")
+
+#: 身份摘要里直接列出路径的上限；超过就改用"计数 + 全量摘要"
+_MAX_TOKEN_PATHS = 8
+
+
+def _normalize_path(path: str) -> str:
+    """路径归一化：反斜杠转正斜杠，压缩重复分隔符。
+
+    **故意不动大小写**：Linux 上 `/etc/A.conf` 与 `/etc/a.conf` 是两个文件，
+    统一小写会把它们合成一个指纹 → 漏报。Windows 的大小写差异属已知局限，
+    宁可多报一条也不合并两条。
+    """
+    text = path.replace(chr(92), "/")
+    text = re.sub(r"/{2,}", "/", text)
+    return text.strip()
 
 
 class Severity(str, Enum):
@@ -60,10 +80,53 @@ class Evidence:
             parts.append(self.config_ref)
         return "|".join(parts)
 
+    def stable_token(self) -> str:
+        """**身份**摘要：只保留稳定、能区分对象的部分，用于指纹。
+
+        与 :meth:`summary` 的区别（这是去重能不能生效的关键）：
+
+        - ``summary`` 面向人看，含行号与哈希值 —— 这些**每天都会变**
+        - ``stable_token`` 面向判重，剔除一切易变项：
+          行号（``/var/log/auth.log:1221`` → ``/var/log/auth.log``）、
+          ``hash_diff``（文件再被改一次就变）、``raw_lines``（含时间戳与具体报文）
+
+        为什么不能像"只留 rule_id + subject"那样把证据全丢掉：有些 checker 的
+        ``subject`` 是主机或服务名（例如 ``ssh_root_login`` 的 subject 可能是主机名），
+        全丢证据会让"root 从 IP A 登录"和"root 从 IP B 登录"撞成同一条指纹 → 漏报。
+        保留"去行号后的文件路径 + 配置项路径"既稳定又不丢区分度。
+
+        三个容易漏的细节（都是实测踩出来的）：
+
+        1. **排序**：``locations`` 的顺序取决于命中顺序（日志追加、并发巡检都会变），
+           顺序不同不等于问题不同
+        2. **不截断**：早期只取前 3 条，第 4 个文件的差异会被忽略 → 不同问题撞指纹
+        3. **分隔符归一**：``C:////a.log`` 与 ``C:/a.log`` 必须算同一个（大小写**不**归一，
+           Linux 上大小写不同就是两个文件）
+        """
+        paths = {
+            _normalize_path(_LOCATOR_LINE_SUFFIX.sub("", location.strip()))
+            for location in self.locations
+        }
+        paths.discard("")
+        ordered = sorted(paths)
+        if len(ordered) <= _MAX_TOKEN_PATHS:
+            parts = ordered
+        else:
+            digest = hashlib.sha256("|".join(ordered).encode("utf-8")).hexdigest()[:16]
+            parts = [f"#{len(ordered)}:{digest}"]
+        if self.config_ref:
+            parts.append(self.config_ref.strip())
+        return "|".join(parts)
+
 
 @dataclass
 class Finding:
-    """巡检发现 / 告警。"""
+    """巡检发现 / 告警。
+
+    ``host`` 是受检对象归属的主机（契约 v1.1 新增，默认 ``localhost``）。
+    它进了指纹：多主机归集时，同一规则同一 subject 在两台机上就是两个独立问题，
+    否则去重会把另一台机的问题吞掉。单机场景下它是常量，不改变任何行为。
+    """
 
     rule_id: str
     level: Severity
@@ -90,14 +153,16 @@ class Finding:
 
     @property
     def fingerprint(self) -> str:
-        """去重指纹。**只由语义身份决定，不含时间、行号、偏移等易变信息。**
+        """去重指纹 = ``sha256(rule_id | host | subject | 稳定身份摘要)[:16]``。
 
-        契约要求：同一问题跨轮次必须得到同一指纹，否则冷静期去重失效。
-        历史实现把 ``evidence.summary()``（内含 ``文件:行号``）算进指纹，
-        实测同一攻击仅因日志增长导致行号变化，指纹就会变（1221 → 1450 即变），
-        去重完全失效。位置属于"证据"，不属于"身份"，故从指纹中剔除。
+        **位置是证据，不是身份。** 早期实现把 ``evidence.summary()``（含行号与哈希值）
+        算进指纹，结果是：日志每天增长、行号从 1221 变 1450，同一个问题第二天就成了
+        "新问题"，去重与冷静期全部失效；文件被改两次（hash_diff 变）同理。
+        详见 ``Evidence.stable_token()``。
+
+        ``host`` 也在身份里：去重是库内行为，但库里可能归集多台主机的结论。
         """
-        payload = f"{self.rule_id}|{self.host}|{self.subject}"
+        payload = f"{self.rule_id}|{self.host}|{self.subject}|{self.evidence.stable_token()}"
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
     def to_dict(self) -> dict[str, Any]:

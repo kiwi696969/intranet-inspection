@@ -1,8 +1,10 @@
-# 接口契约 v1.1
+# 接口契约 v1.2
 
 > 冻结日期：第 1 周（2026-11-10）
-> 状态：**已冻结**。v1.1 为向后兼容增补（新增 `Reader.read_bytes`、`Finding.host`、
-> 字段键名对齐），不破坏任何既有实现。
+> 状态：**已冻结**。
+> - **v1.1** 向后兼容增补：新增 `Reader.read_bytes`、`Finding.host`、字段键名对齐。
+> - **v1.2** 向后兼容增补：指纹算法升级为 `stable_token`、新增 §5.5 `log_sources[].host`、
+>   明确 `Severity` 保持四级（不引入 `critical`）、明确 checker 发现与未实现告警。
 > 维护人：A（架构与核心引擎）
 
 **这份文档不是说明文档，是硬约束。** B 和 C 在各自分支上按此并行开发，第 2 周开始不接受"接口对不上"作为延期理由。
@@ -65,7 +67,19 @@ for lineno, line in ctx.reader.iter_lines("/var/log/auth.log"): ...
 | `compliance` | `list[str]` | 等保条款 ID，如 `["8.1.4.1"]` | 配置注入 |
 | `fingerprint` | `str` | 去重指纹，属性自动计算 | 基类 |
 
-**fingerprint 规则（v1.1 修正）**：`sha256(rule_id + host + subject)[:16]`。
+**fingerprint 规则（v1.2 最终口径）**：
+
+```
+fingerprint = sha256(rule_id | host | subject | evidence.stable_token())[:16]
+```
+
+`stable_token()` 是"身份摘要"，与给人看的 `summary()` 严格分开：
+
+| 进身份 | 不进身份 | 理由 |
+|---|---|---|
+| 去掉行号后的文件路径（排序、去重、分隔符归一） | `locator` 里的行号 / 行号区间 | 日志每天增长，行号必变 |
+| `config_ref`（配置项路径） | `hash_diff` | 文件再被改一次就变 |
+| `rule_id` / `host` / `subject` | `raw_lines` / `reproduce` | 含时间戳、端口、随机串 |
 
 **位置信息禁止参与指纹计算。** 历史实现把 `evidence.summary()`（内含 `文件:行号`）算了进去，实测证明会导致去重完全失效：
 
@@ -76,6 +90,14 @@ for lineno, line in ctx.reader.iter_lines("/var/log/auth.log"): ...
 ```
 
 日志每天都在增长，行号每天都在变，于是同一问题每天都被当成新问题，冷静期形同虚设，运维第二天就会关掉告警。**位置属于"证据"，不属于"身份"**——它留在 `evidence.locations` 里供人查看，但不进指纹。
+
+**为什么不能"只留 rule_id + subject"**：当 `subject` 是主机名或服务名时（如 `ssh_root_login`），
+"root 从 IP A 登录"和"root 从 IP B 登录"会撞成同一条指纹 → 漏报。`stable_token` 保留
+"去行号路径 + 配置项"这些**稳定且有区分度**的部分，两头都不得罪。
+
+三条容易踩的坑（均有回归测试锁死）：`locations` **必须排序**（命中顺序随日志追加而变）、
+**不能截断**（早期只取前 3 条，第 4 个文件变化被吞 → 漏报）、**分隔符必须归一**
+（`C://a.log` 与 `C:/a.log` 是同一个文件；但大小写**不**归一，Linux 上大小写不同就是两个文件）。
 
 ### Evidence —— 证据链
 
@@ -254,6 +276,42 @@ log_sources:
            nginx_access ✗ 未找到（optional，跳过）
            syslog ✓ /var/log/syslog 18203 行
 ```
+
+### 5.5 多主机归集：`log_sources[].host` 与 `Event.host` 的取值链
+
+归集多台机器的日志到一个目录时，`Event.host` 必须有确定来源。优先级**定死**为：
+
+```
+日志行内的 host（syslog / JSON 自带）  >  log_sources[].host（配置补）  >  "localhost"
+```
+
+**配置不能覆盖行内值。** syslog 行里的主机名是最可靠的一手信息；Web 访问日志、auditd 日志行内没有主机名，才用配置补；两者都没有才是 `localhost`。反过来让配置优先，会导致"归集目录名写错时真实主机名被悄悄改掉"——错误被掩盖，事后无法追溯是哪台机器出的问题。
+
+配套要求：
+
+- `log_sources[].host` 是**可选**字段，缺省即 `localhost`；同名的两个逻辑源可以靠 `host` 区分（`web-01` / `web-02`）。
+- `Finding.host` 由产出该 Finding 的 `ctx` 决定，写入指纹（见 §二），这样两台机器上的同类问题不会被去重合并掉。
+
+### 5.6 `Severity` 保持四级，不引入 `critical`
+
+`high / medium / low / info` 是契约层枚举，**v1.2 明确不再新增级别**。
+
+理由：等级是报告分级、告警通道路由、去重冷静期、等保映射四处的公共输入，加一级要同时改四处的取值表；而"失败后成功登录"这类更需要被看见的情况，用 `high` + **标题与 detail 里显式标注**表达，信息不丢。
+
+```yaml
+# 需要更强表达时，改标题而不是加级别
+title: "SSH 暴力破解（失败后成功登录）"
+```
+
+C 的 `severity.py` 只做"规则 → 等级"的策略覆盖，**不要**另建一套 `Severity` 枚举；请 `from .models import Severity`。
+
+### 5.7 Checker 发现与"未实现"告警
+
+- `checks/` 包被 import 时自动发现全部 `@register` 的 checker（`checks/__init__.py` 用 `pkgutil` 遍历）。
+  空 `__init__.py` **不行**——那样 `inspect checkers` 永远显示"暂无检查项"，而引擎按 `rules[].checker` 取类时会 `KeyError`。
+- 规则引用的 `checker` **未注册**时，配置校验必须给出一条 **warning**（不是 error）：
+  M4/M5 期间规则清单先于实现落地是正常节奏，但"这条规则现在跑不了"必须让人看见。
+  未启用的规则不提醒，它们本来就不执行。
 
 ---
 

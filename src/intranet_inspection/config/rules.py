@@ -366,6 +366,40 @@ def _apply_switches(
     return excluded
 
 
+def _warn_unimplemented_checkers(
+    rules: Mapping[str, RuleDef],
+    excluded: Mapping[str, str],
+    warnings: list[str],
+) -> None:
+    """规则引用的 checker 是否真的注册过（B 的交接口径第 8 条）。
+
+    ``rules[].checker`` 写错、或写了还没实现的检查项时，不会有任何报错 ——
+    只是这条规则永远不执行，报告上表现为"没发现问题"。**这比抛异常危险得多**：
+    "0 条高危"会被读成"很安全"。所以这里出声。
+
+    按 warning 而不是 error：M4/M5 期间规则清单先于实现落地是正常节奏
+    （suid_scan / perm_scan / passwd_audit / config_audit / cron_scan 尚未实现），
+    但必须让人看见"这 4 条现在跑不了"。未启用的规则不提醒，它们本来就不执行。
+    """
+    try:
+        from .. import checks  # noqa: F401  导入即触发 @register 自动发现
+        from .. import registry
+    except Exception:  # pragma: no cover - 装了配置层但没装检查项时不能阻塞校验
+        return
+
+    known = set(registry.ids())
+    missing: dict[str, list[str]] = {}
+    for rule_id, rule in rules.items():
+        if rule_id in excluded or rule.checker in known:
+            continue
+        missing.setdefault(rule.checker, []).append(rule_id)
+    for checker, rule_ids in sorted(missing.items()):
+        warnings.append(
+            f"规则 {', '.join(sorted(rule_ids))} 引用的 checker {checker!r} 尚未实现，"
+            f"本轮不会执行（这 {len(rule_ids)} 条规则的结论为空，不代表没有问题）"
+        )
+
+
 # ---------------------------------------------------------------- 对外入口
 def load_rules(
     files: Sequence[str],
@@ -474,6 +508,7 @@ def load_rules(
     rule_set.excluded = _apply_switches(
         rule_set.rules, enabled=enabled, disabled=disabled, warnings=rule_set.warnings
     )
+    _warn_unimplemented_checkers(rule_set.rules, rule_set.excluded, rule_set.warnings)
 
     if not rule_set.rules:
         rule_set.warnings.append(
