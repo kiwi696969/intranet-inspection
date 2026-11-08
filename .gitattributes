@@ -1,0 +1,28 @@
+# 统一换行符：入库与检出均为 LF
+# 本机 core.autocrlf=true 会把 checkout 变成 CRLF，日志样本一旦带 \r，
+# 正则里的 $ 锚点和 ssh2$ 这类断言在 Windows 过、Linux 挂。必须强制锁死。
+* text=auto eol=lf
+
+*.py    text eol=lf
+*.pyi   text eol=lf
+*.toml  text eol=lf
+*.yaml  text eol=lf
+*.yml   text eol=lf
+*.md    text eol=lf
+*.txt   text eol=lf
+*.sh    text eol=lf
+*.cfg   text eol=lf
+*.ini   text eol=lf
+.gitignore      text eol=lf
+.gitattributes  text eol=lf
+
+# 日志样本必须逐字节保持不变，禁止任何换行符转换
+*.log   text eol=lf
+
+# 二进制，不参与文本处理
+*.png   binary
+*.jpg   binary
+*.gif   binary
+*.gz    binary
+*.zip   binary
+*.db    binary
