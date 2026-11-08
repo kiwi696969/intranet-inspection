@@ -15,10 +15,14 @@ from typing import Optional
 
 import typer
 from rich.console import Console
+from rich.table import Table
 
 from .cli_baseline import baseline_app
 from .config.errors import ConfigError
 from .config.loader import check_config, load_config, parse_scalar
+from .engine import EngineError, InspectionEngine, StateStore
+
+MODE_CHOICES = ("auto", "full", "incremental")
 
 app = typer.Typer(
     name="inspect",
@@ -32,6 +36,12 @@ config_app = typer.Typer(
     no_args_is_help=True,
 )
 app.add_typer(config_app, name="config")
+state_app = typer.Typer(
+    name="state",
+    help="状态库：去重记忆与增量缓存（删了它下一轮会把老问题当新问题重发）",
+    no_args_is_help=True,
+)
+app.add_typer(state_app, name="state")
 # `inspect baseline show/accept/paths`（B 维护，实现在 cli_baseline.py）
 app.add_typer(baseline_app, name="baseline")
 
@@ -100,12 +110,23 @@ def run(
     set_: Optional[list[str]] = typer.Option(
         None, "--set", "-s", help="命令行覆盖配置，如 -s engine.max_workers=4，可重复"
     ),
+    mode: str = typer.Option(
+        "auto", "--mode", help="auto（按配置）/ full（全量重跑）/ incremental（复用未变日志源）"
+    ),
+    fail_on_high: bool = typer.Option(
+        True,
+        "--fail-on-high/--no-fail-on-high",
+        help="存在高危时退出码为 1，便于脚本判定（FR-10.4）",
+    ),
+    quiet: bool = typer.Option(False, "--quiet", "-q", help="不打印配置摘要，只输出结论"),
 ) -> None:
-    """执行一次巡检。
+    """执行一次巡检：探测数据源 → 并发检查 → 冷静期去重 → 输出结论。
 
-    M2 阶段完成：配置校验 → 规则加载 → 覆盖合并。巡检引擎本身在 M4 接入，
-    届时这里才真正执行检查项。
+    报告生成（HTML/JSON/MD）在 M5 由 C 接入，本命令当前输出结构化文本。
     """
+    if mode not in MODE_CHOICES:
+        raise typer.BadParameter(f"--mode 只能是 {'/'.join(MODE_CHOICES)}，收到 {mode!r}")
+
     cli_overrides = _parse_sets(set_)
     if dry_run is not None:
         cli_overrides["tool.dry_run"] = dry_run
@@ -115,10 +136,46 @@ def run(
         console.print(exc.to_text(), style="red")
         raise typer.Exit(code=1) from None
 
-    _print_summary(loaded)
-    console.print(
-        "注意：巡检引擎尚未接入（M4），本轮未执行任何检查。这不等于「系统安全」。"
-    )
+    if not quiet:
+        _print_summary(loaded)
+
+    try:
+        result = InspectionEngine(loaded).run(mode=mode)
+    except EngineError as exc:
+        # 引擎起不来（状态库/配置前置条件）与"巡检没发现问题"必须用不同退出码
+        console.print(f"巡检无法开始：{exc}", style="red")
+        raise typer.Exit(code=2) from None
+
+    for line in result.lines():
+        # soft_wrap：结论行不该按终端宽度硬折行，"未实现"折成两行会读岔
+        console.print(line, markup=False, highlight=False, soft_wrap=True)
+
+    if result.findings:
+        console.print()
+        _print_findings(result.findings)
+
+    raise typer.Exit(code=result.exit_code if fail_on_high else 0)
+
+
+def _print_findings(findings) -> None:
+    """告警明细。指纹放最后一列：它是去重与工单关联的 key，排查时要能直接抄走。"""
+    table = Table(title="本轮告警", show_lines=False, header_style="bold")
+    table.add_column("等级", width=6)
+    table.add_column("规则", max_width=20, no_wrap=True)
+    table.add_column("对象", min_width=10, overflow="fold")
+    table.add_column("主机", max_width=10, overflow="fold")
+    table.add_column("等保", max_width=10, overflow="fold")
+    table.add_column("指纹", width=16, no_wrap=True)
+    for finding in sorted(findings, key=lambda f: (-f.level.rank, f.rule_id)):
+        table.add_row(
+            finding.level.value,
+            finding.rule_id,
+            finding.subject,
+            finding.host,
+            ",".join(finding.compliance) or "-",
+            finding.fingerprint,
+        )
+    console.print(table)
 
 
 @config_app.command("validate")
@@ -174,6 +231,87 @@ def report(
 ) -> None:
     """生成巡检报告。"""
     console.print(f"[yellow]骨架阶段[/yellow] format={fmt}")
+
+
+@state_app.command("show")
+def state_show(
+    config: Optional[str] = typer.Option(None, "--config", "-c", help=_CONFIG_HELP),
+    runs: int = typer.Option(5, "--runs", help="显示最近几轮巡检记录"),
+) -> None:
+    """查看状态库：去重记了多少指纹、缓存了哪些日志源、最近跑过几轮。"""
+    loaded, error = check_config(config)
+    if error or loaded is None:
+        console.print(error or "配置校验失败", style="red")
+        raise typer.Exit(code=1)
+
+    db_path = loaded.app.cache.db_path
+    try:
+        with StateStore(db_path) as store:
+            stats = store.stats()
+            history = store.recent_runs(runs)
+    except EngineError as exc:
+        console.print(f"状态库无法打开：{exc}", style="red")
+        raise typer.Exit(code=1) from None
+
+    console.print(f"状态库：{stats['db']}（schema v{stats['schema_version']}）")
+    console.print(f"  去重记忆 {stats['fingerprints']} 条指纹")
+    console.print(f"  增量缓存 {stats['sources']} 个日志源")
+    console.print(f"  巡检记录 {stats['runs']} 轮")
+
+    if history:
+        console.print()
+        table = Table(title=f"最近 {len(history)} 轮", header_style="bold")
+        for column in ("开始时间", "模式", "发现", "冷静期拦截", "失败"):
+            table.add_column(column)
+        for row in history:
+            table.add_row(
+                row["started_at"][:19],
+                row["mode"],
+                str(row["findings"]),
+                str(row["suppressed"]),
+                str(row["failed"]),
+            )
+        console.print(table)
+
+
+@state_app.command("reset")
+def state_reset(
+    config: Optional[str] = typer.Option(None, "--config", "-c", help=_CONFIG_HELP),
+    yes: bool = typer.Option(False, "--yes", "-y", help="确认清空（不交互，脚本里必须带）"),
+) -> None:
+    """清空状态库。
+
+    演示"去重把告警吞了"要能一键复原。注意清空后下一轮会把所有现存问题
+    当新问题重发一遍 —— 这不是 bug，是失去记忆后的必然结果。
+    """
+    loaded, error = check_config(config)
+    if not yes:
+        # 不做交互确认：本工具要能在 cron / CI 里跑，交互式提问会直接挂住
+        console.print(
+            "该操作会清空去重记忆与增量缓存，下一轮将重新发送全部现存问题。\n"
+            + (error or "")
+            + "\n确认请加 --yes：inspect state reset --yes",
+            style="yellow",
+        )
+        raise typer.Exit(code=1)
+
+    if error or loaded is None:
+        console.print(error or "配置校验失败", style="red")
+        raise typer.Exit(code=1)
+
+    try:
+        with StateStore(loaded.app.cache.db_path) as store:
+            before = store.stats()
+            store.reset()
+    except EngineError as exc:
+        console.print(f"状态库无法打开：{exc}", style="red")
+        raise typer.Exit(code=1) from None
+
+    console.print(
+        f"已清空：{before['fingerprints']} 条指纹、{before['sources']} 个源缓存、"
+        f"{before['runs']} 轮记录",
+        style="green",
+    )
 
 
 if __name__ == "__main__":

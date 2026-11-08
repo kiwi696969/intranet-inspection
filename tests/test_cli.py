@@ -20,7 +20,7 @@ def test_help_exits_zero():
 
 def test_help_lists_all_commands():
     r = runner.invoke(app, ["--help"])
-    for cmd in ["version", "checkers", "run", "report", "config"]:
+    for cmd in ["version", "checkers", "run", "report", "config", "state", "baseline"]:
         assert cmd in r.stdout
 
 
@@ -112,3 +112,94 @@ def test_report_format_option():
 def test_unknown_command_fails():
     r = runner.invoke(app, ["nope"])
     assert r.exit_code != 0
+
+
+# ---------------------------------------------------------------- M4：run 真跑
+MINIMAL = "cache:\n  db_path: var/inspect.db\n"
+
+
+def test_run_executes_inspection(config_factory):
+    """M4 起 ``run`` 真的执行一轮巡检，而不是念一句"引擎未接入"。"""
+    path = config_factory(MINIMAL)
+    r = runner.invoke(app, ["run", "-c", str(path)])
+    assert r.exit_code == 0
+    assert "巡检完成" in r.stdout
+    assert "数据源覆盖" in r.stdout
+
+
+def test_run_quiet_hides_summary(config_factory):
+    path = config_factory(MINIMAL)
+    r = runner.invoke(app, ["run", "-c", str(path), "-q"])
+    assert r.exit_code == 0
+    assert "配置文件：" not in r.stdout
+    assert "巡检完成" in r.stdout
+
+
+def test_run_reports_missing_sources(config_factory):
+    """配置了日志源却读不到 → info 级 data_source_missing，而不是静默 0 条。"""
+    path = config_factory(
+        MINIMAL
+        + "\ntargets:\n  log_sources:\n"
+        + "    - name: auth\n      format: syslog\n      candidates: [/definitely/not/here.log]\n"
+    )
+    r = runner.invoke(app, ["run", "-c", str(path), "-q"])
+    assert "data_source_missing" in r.stdout
+    assert "不等于「系统安全」" in r.stdout
+
+
+def test_run_rejects_unknown_mode(config_factory):
+    path = config_factory(MINIMAL)
+    r = runner.invoke(app, ["run", "-c", str(path), "--mode", "turbo"])
+    assert r.exit_code != 0
+
+
+def test_run_no_fail_on_high_keeps_zero(config_factory):
+    path = config_factory(MINIMAL)
+    r = runner.invoke(app, ["run", "-c", str(path), "-q", "--no-fail-on-high"])
+    assert r.exit_code == 0
+
+
+def test_run_mode_full_accepted(config_factory):
+    path = config_factory(MINIMAL)
+    r = runner.invoke(app, ["run", "-c", str(path), "-q", "--mode", "full"])
+    assert r.exit_code == 0
+    assert "full 模式" in r.stdout
+
+
+# ---------------------------------------------------------------- 状态库
+def test_state_show_after_run(config_factory):
+    path = config_factory(MINIMAL)
+    runner.invoke(app, ["run", "-c", str(path), "-q"])
+    r = runner.invoke(app, ["state", "show", "-c", str(path)])
+    assert r.exit_code == 0
+    assert "状态库" in r.stdout
+    assert "巡检记录" in r.stdout
+
+
+def test_state_reset_needs_yes(config_factory):
+    """不做交互式确认：cron 里跑会直接挂住。所以必须显式 --yes。"""
+    path = config_factory(MINIMAL)
+    r = runner.invoke(app, ["state", "reset", "-c", str(path)])
+    assert r.exit_code == 1
+    assert "--yes" in r.stdout
+
+
+def test_state_reset_clears_memory(config_factory):
+    path = config_factory(
+        MINIMAL
+        + "\ntargets:\n  log_sources:\n"
+        + "    - name: auth\n      format: syslog\n      candidates: [/definitely/not/here.log]\n"
+    )
+    runner.invoke(app, ["run", "-c", str(path), "-q"])
+    r = runner.invoke(app, ["state", "reset", "-c", str(path), "--yes"])
+    assert r.exit_code == 0
+    assert "已清空" in r.stdout
+
+    after = runner.invoke(app, ["state", "show", "-c", str(path)])
+    assert "去重记忆 0 条指纹" in after.stdout
+
+
+def test_state_help_lists_subcommands():
+    r = runner.invoke(app, ["state", "--help"])
+    assert r.exit_code == 0
+    assert "show" in r.stdout and "reset" in r.stdout

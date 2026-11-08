@@ -25,20 +25,28 @@ class FakeReader:
     def __init__(self, files: dict[str, str]):
         self.files = dict(files)
         self._counter = 0
+        #: ``track_source`` 累积的覆盖情况（与 FileReader.coverage 对齐）
+        self.coverage: list = []
 
     def exists(self, path: str) -> bool:
         return path in self.files
 
     def stat(self, path: str) -> FileStat:
+        """**稳定**的文件状态：同一个 path + 同一份内容，每次调用结果相同。
+
+        早期实现每次 stat 都自增（mtime/inode 一直变），真实文件系统不会这样。
+        增量巡检的签名就是 ``inode/size/mtime``，若测试替身每次都在变，
+        "内容没变就复用上轮结论"这条逻辑在测试里永远走不通 —— 只能测出"没复用"。
+        """
         if path not in self.files:
             raise FileNotFoundError(path)
-        self._counter += 1
         text = self.files[path]
+        fingerprint = sum((index + 1) * ord(char) for index, char in enumerate(path))
         return FileStat(
             path=path,
             size=len(text.encode("utf-8")),
-            mtime=float(self._counter),
-            inode=self._counter,
+            mtime=float(fingerprint % 10_000),
+            inode=fingerprint % 10_000,
         )
 
     def read_text(self, path: str, encoding: str | None = None) -> str:
@@ -58,6 +66,34 @@ class FakeReader:
 
     def glob(self, pattern: str) -> list[str]:
         return sorted(p for p in self.files if fnmatch.fnmatch(p, pattern))
+
+    # -------------------------------------------------- 协议之外的实用方法
+    def resolve_source(self, source):
+        """按 candidates 顺序探测（契约 §5.3）。
+
+        这两个方法不在 ``Reader`` 协议里，但 ``Preprocessor.iter_events`` 会调用
+        ``reader.track_source()`` —— 这是 M4 接引擎时才暴露出来的隐性依赖：
+        任何新 Reader 实现（含测试替身）都必须补上，否则预处理直接 AttributeError。
+        已在 ``docs/a-delivery-m4.md`` 记为契约缺口，待 B 确认是否正式写进协议。
+        """
+        from intranet_inspection.reader.sources import (
+            STATUS_MISSING,
+            STATUS_OK,
+            SourceCoverage,
+            resolve_candidates,
+        )
+
+        path = resolve_candidates(source.candidates, self.exists)
+        if path is None:
+            return SourceCoverage(
+                name=source.name, path=None, status=STATUS_MISSING, reason="候选路径均不存在"
+            )
+        return SourceCoverage(name=source.name, path=path, status=STATUS_OK)
+
+    def track_source(self, source):
+        coverage = self.resolve_source(source)
+        self.coverage.append(coverage)
+        return coverage
 
 
 @pytest.fixture
@@ -85,3 +121,76 @@ def config_factory(tmp_path):
         return path
 
     return _make
+
+
+# ---------------------------------------------------------------- 引擎测试构造器
+def make_rule(
+    rule_id: str,
+    checker: str,
+    *,
+    level: str = "medium",
+    params: dict | None = None,
+    compliance: tuple[str, ...] = (),
+    enabled: bool = True,
+):
+    """造一条规则定义。引擎测试不读 YAML：只验证引擎行为，不验证配置解析。"""
+    from intranet_inspection.config.rules import RuleDef
+
+    return RuleDef(
+        id=rule_id,
+        name=rule_id,
+        level=level,
+        checker=checker,
+        params=dict(params or {}),
+        enabled=enabled,
+        compliance=compliance,
+    )
+
+
+def build_loaded(
+    tmp_path: Path,
+    *,
+    log_sources: list[dict] | None = None,
+    rules: list | None = None,
+    digest: str = "testdigest",
+    **engine_kwargs,
+):
+    """造一份已校验的配置（``LoadedConfig``）。
+
+    直接构造 ``AppConfig`` 而不走 YAML：``candidates`` 必须是 POSIX 绝对路径
+    （schema 校验），Windows 上的 ``tmp_path`` 是 ``C:\\...``，写进 YAML 会被拒。
+    这也让引擎测试与配置解析解耦 —— 那边有 5 个专门的测试文件。
+    """
+    from intranet_inspection.config.loader import LoadedConfig
+    from intranet_inspection.config.rules import RuleSet
+    from intranet_inspection.config.schema import AppConfig
+
+    engine = {"max_workers": 4, "task_timeout": 10, "incremental": True}
+    engine.update(engine_kwargs.pop("engine", {}))
+    alert = {"dedup_window_minutes": 60, "channels": []}
+    alert.update(engine_kwargs.pop("alert", {}))
+
+    raw = {
+        "engine": engine,
+        "targets": {"log_sources": log_sources or []},
+        "alert": alert,
+        "rules": {"files": [], "enabled": [], "disabled": [], "overrides": {}},
+        "tool": {"dry_run": engine_kwargs.pop("dry_run", True)},
+        "cache": {"db_path": str(tmp_path / "inspect.db")},
+    }
+    raw.update(engine_kwargs)
+    app = AppConfig.model_validate(raw)
+    rule_set = RuleSet(rules={rule.id: rule for rule in (rules or [])})
+    return LoadedConfig(
+        app=app,
+        path=tmp_path / "config.yaml",
+        base_dir=tmp_path,
+        digest=digest,
+        rules=rule_set,
+    )
+
+
+@pytest.fixture
+def auth_log_text():
+    """Ubuntu 24 的真实格式样本（ISO8601 高精度时间戳）。"""
+    return (REPO_ROOT / "tests/fixtures/logs/auth_ubuntu24.log").read_text(encoding="utf-8")

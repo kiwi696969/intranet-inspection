@@ -34,6 +34,16 @@ def resolve_source(ctx, source_name: str) -> LogSource | None:
 def load_events(ctx, source_name: str | None = None) -> list[Event]:
     """取事件流。``source_name`` 给了就只留该逻辑源的事件。"""
     extras: dict[str, Any] = getattr(ctx, "extras", {}) or {}
+
+    # 引擎批量预处理后的**按源**索引（M4 增量巡检走这条）：
+    # 增量模式下只有"变了的源"会被解析，没变的源不在里面 —— 此时
+    # "查不到该源"是正常状态，返回空即可，不能按下面那样报错。
+    by_source = extras.get("events_by_source")
+    if by_source is not None:
+        if not source_name:
+            return [event for events in by_source.values() for event in events]
+        return list(by_source.get(source_name, []))
+
     preset = extras.get("events")
     if preset is not None:
         all_events = list(preset)

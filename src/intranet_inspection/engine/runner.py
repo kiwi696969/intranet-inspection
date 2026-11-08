@@ -1,0 +1,616 @@
+"""巡检引擎主流程（FR-1.1 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7，FR-9.1 / 9.4）。
+
+一次巡检的完整链路：
+
+```
+探测日志源 ──► 预处理成 Event ──► 并发跑各条规则 ──► 去重 ──► 汇总
+     │              │                    │              │
+  覆盖情况      按源分片缓存        超时/异常隔离    冷静期
+```
+
+四个决定值得写下来：
+
+1. **预处理只做一次，checker 共享。** 三条规则都要读 auth.log，各读各的就是三倍
+   IO（NFR-1 要求 10 万行 ≤ 60s，翻三倍直接不达标）。所以引擎先批量解析，再通过
+   ``ctx.extras["events_by_source"]`` 发给 checker（B 的 ``_common.load_events``
+   优先吃这份预置数据）。
+
+2. **增量复用按日志源分片。** 只有变了的那条源重跑，其它源的结论直接从上轮拿。
+   整体复用（整轮命中才复用）在日志天天增长的真实环境里几乎从不命中，等于没做增量。
+
+3. **"依赖的日志源没读到"要单独记，不能混进"没问题"。** 这类规则本轮结论为空，
+   但它和"读了 12 万行没发现异常"是两件完全不同的事。前者进失败清单。
+
+4. **去重在汇总阶段做，不在每个 checker 里做。** 冷静期是跨规则的公共策略
+   （同一指纹可能由不同规则产出），放在引擎一处才不会各算一套。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Callable, Sequence
+
+from ..config.loader import LoadedConfig
+from ..config.rules import RuleDef
+from ..context import Context
+from ..models import Finding, Severity
+from ..preprocess import Preprocessor
+from ..reader import STATUS_OK, LogSource, SourceCoverage
+from ..reader.file_reader import FileReader
+from ..reader.sources import format_coverage
+from . import task as task_mod
+from .coverage import READ_ERRORS, MISSING_RULE_ID, mark_unreadable, missing_finding, probe
+from .errors import EngineError
+from .state import StateStore, finding_from_dict
+
+MODE_AUTO = "auto"
+MODE_FULL = "full"
+MODE_INCREMENTAL = "incremental"
+
+
+def _utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+@dataclass
+class RunResult:
+    """一轮巡检的完整结论。报告层与 CLI 都只读这个对象。"""
+
+    run_id: str
+    started_at: datetime
+    finished_at: datetime
+    mode: str
+    tasks: list[task_mod.TaskResult] = field(default_factory=list)
+    #: 通过冷静期、需要真正发出去的发现
+    findings: list[Finding] = field(default_factory=list)
+    #: 被冷静期拦下的发现 → 原因
+    suppressed: list[Finding] = field(default_factory=list)
+    coverage: list[SourceCoverage] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    #: 日志源 → 本轮是否复用上轮结论
+    reused_sources: dict[str, bool] = field(default_factory=dict)
+    dry_run: bool = True
+    config_digest: str = ""
+
+    # ---------------------------------------------------------------- 派生视图
+    @property
+    def duration_ms(self) -> float:
+        return (self.finished_at - self.started_at).total_seconds() * 1000
+
+    @property
+    def counts(self) -> dict[str, int]:
+        """按等级统计**要发出去**的发现。被冷静期拦下的单独算。"""
+        result = {level.value: 0 for level in Severity}
+        for finding in self.findings:
+            result[finding.level.value] += 1
+        return result
+
+    @property
+    def high_count(self) -> int:
+        return self.counts[Severity.HIGH.value]
+
+    @property
+    def outstanding_high(self) -> list[Finding]:
+        """本轮**存在**的高危，含被冷静期拦下的。
+
+        退出码按这个算，不按"本轮新发出去的"算（FR-10.4）。理由：
+        被冷静期拦下只说明"一小时前已经通知过了"，不代表问题消失了。
+        若按新发的算，一份每 5 分钟跑一次的定时任务会在第二次运行后返回 0，
+        监控面板立刻显示"恢复正常"——这是安全事故级的误报。
+        """
+        return [
+            finding
+            for finding in (*self.findings, *self.suppressed)
+            if finding.level is Severity.HIGH
+        ]
+
+    @property
+    def failed_tasks(self) -> list[task_mod.TaskResult]:
+        return [t for t in self.tasks if t.failed]
+
+    @property
+    def unimplemented_tasks(self) -> list[task_mod.TaskResult]:
+        return [t for t in self.tasks if t.status == task_mod.STATUS_UNIMPLEMENTED]
+
+    @property
+    def blocked_tasks(self) -> list[task_mod.TaskResult]:
+        """依赖的日志源本轮没有数据的规则。不是失败，但结论为空。"""
+        return [t for t in self.tasks if t.status == task_mod.STATUS_BLOCKED]
+
+    @property
+    def exit_code(self) -> int:
+        """FR-10.4：0 = 无高危；1 = 存在高危（含被冷静期拦下的），脚本可直接判定。"""
+        return 1 if self.outstanding_high else 0
+
+    @property
+    def missing_sources(self) -> list[SourceCoverage]:
+        return [c for c in self.coverage if c.triggers_missing_finding]
+
+    def summary(self) -> dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "mode": self.mode,
+            "started_at": self.started_at.isoformat(),
+            "duration_ms": round(self.duration_ms, 1),
+            "config_digest": self.config_digest,
+            "dry_run": self.dry_run,
+            "tasks": len(self.tasks),
+            "failed": len(self.failed_tasks),
+            "unimplemented": len(self.unimplemented_tasks),
+            "counts": self.counts,
+            "findings": len(self.findings),
+            "suppressed": len(self.suppressed),
+            "coverage": [c.format_line() for c in self.coverage],
+            "reused_sources": [n for n, reused in self.reused_sources.items() if reused],
+        }
+
+    def lines(self) -> list[str]:
+        """给人看的文本结论。CLI 直接打印，报告模板也能复用。"""
+        out: list[str] = []
+        out.append(
+            f"巡检完成 {self.run_id}（{self.mode} 模式，"
+            f"{self.duration_ms / 1000:.1f}s，{len(self.tasks)} 条规则）"
+        )
+        counts = self.counts
+        out.append(
+            f"发现：high {counts['high']} / medium {counts['medium']} / "
+            f"low {counts['low']} / info {counts['info']}；"
+            f"冷静期拦截 {len(self.suppressed)} 条"
+        )
+
+        if self.reused_sources:
+            reused = [n for n, flag in self.reused_sources.items() if flag]
+            if reused:
+                out.append(f"增量：复用上轮结论的日志源 {', '.join(reused)}")
+
+        if self.suppressed and self.outstanding_high:
+            out.append(
+                f"其中 {len(self.outstanding_high)} 条高危处于冷静期内：本轮未重复发送，"
+                "但问题仍在（退出码按「存在高危」算）"
+            )
+
+        # 契约 §5.4：这一节必须始终出现。**"未配置任何日志源"尤其要出现** ——
+        # 它和"读了 12 万行没问题"在报告上长得一样，但含义完全相反
+        out.append(format_coverage(self.coverage))
+
+        failed = self.failed_tasks
+        if failed:
+            out.append(f"失败清单（{len(failed)} 条，不影响其它规则）：")
+            for item in failed:
+                out.append(f"  - {item.describe()}")
+
+        blocked = self.blocked_tasks
+        if blocked:
+            out.append(f"无结论清单（{len(blocked)} 条，依赖的日志源本轮没有数据）：")
+            for item in blocked:
+                out.append(f"  - {item.describe()}")
+
+        if self.warnings:
+            out.append("提示：")
+            for warning in self.warnings:
+                out.append(f"  - {warning}")
+
+        if self.dry_run:
+            out.append("影子模式（dry_run=true）：只记录，不发送告警")
+
+        # data_source_missing 本身就是"读不到日志"的告警，不能算进"有发现"
+        real_findings = [f for f in self.findings if f.rule_id != MISSING_RULE_ID]
+        if self.missing_sources and not real_findings:
+            out.append(
+                "注意：除数据源缺失外本轮无其他告警 —— "
+                "这不等于「系统安全」，先解决数据源问题"
+            )
+        return out
+
+
+class InspectionEngine:
+    """一次巡检的执行器。可重复调用 ``run()``（守护模式复用同一实例）。"""
+
+    def __init__(
+        self,
+        loaded: LoadedConfig,
+        *,
+        reader: Any | None = None,
+        state: StateStore | None = None,
+        logger: Any | None = None,
+        max_workers: int | None = None,
+        task_timeout: float | None = None,
+        incremental: bool | None = None,
+        engine_factory: Callable[[int], ThreadPoolExecutor] | None = None,
+        resolver: Callable[[str], type] | None = None,
+    ) -> None:
+        self.loaded = loaded
+        self.app = loaded.app
+        self.reader = reader or FileReader()
+        self.logger = logger
+        self.max_workers = max_workers or self.app.engine.max_workers
+        self.task_timeout = (
+            task_timeout if task_timeout is not None else self.app.engine.task_timeout
+        )
+        self.incremental = (
+            incremental if incremental is not None else self.app.engine.incremental
+        )
+        self._engine_factory = engine_factory or (
+            lambda workers: ThreadPoolExecutor(
+                max_workers=workers, thread_name_prefix="inspect"
+            )
+        )
+        #: checker 查表方式。默认走全局注册表，测试可注入假实现
+        if resolver is not None:
+            self._resolver = resolver
+        else:
+            from .. import registry as _registry
+            from .. import checks as _checks  # noqa: F401  导入即触发自动发现
+
+            self._resolver = _registry.get
+        self._owns_state = state is None
+        self._external_state = state
+        self.warnings: list[str] = []
+        #: 日志源 → 多行合并窗口（秒）。``LogSource`` 里没有这个字段（那是 B 的
+        #: 契约层），所以引擎自己存一份，按名字取
+        self._merge_windows: dict[str, float | None] = {}
+
+    # ---------------------------------------------------------------- 状态库
+    def _open_state(self) -> StateStore:
+        if self._external_state is not None:
+            return self._external_state
+        try:
+            return StateStore(self.app.cache.db_path)
+        except EngineError as exc:
+            # 状态库不可用不能让巡检停摆：没有记忆只是"每次都会重发告警"，
+            # 比"完全不巡检"轻得多
+            self.warnings.append(f"状态库不可用（{exc}），本轮降级为内存模式：去重与增量失效")
+            return StateStore(":memory:")
+
+    # ---------------------------------------------------------------- 主流程
+    def run(self, *, mode: str | None = None, now: datetime | None = None) -> RunResult:
+        started = (now or _utcnow()).astimezone(timezone.utc)
+        run_id = f"{started.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
+        chosen_mode = self._resolve_mode(mode)
+
+        self.warnings = []
+        state = self._open_state()
+        try:
+            return self._run_once(
+                run_id=run_id, started=started, mode=chosen_mode, state=state
+            )
+        finally:
+            if self._owns_state and self._external_state is None:
+                state.close()
+
+    def _resolve_mode(self, mode: str | None) -> str:
+        if mode in (MODE_FULL, MODE_INCREMENTAL):
+            return mode
+        return MODE_INCREMENTAL if self.incremental else MODE_FULL
+
+    def _run_once(
+        self, *, run_id: str, started: datetime, mode: str, state: StateStore
+    ) -> RunResult:
+        sources = self._log_sources()
+        coverages = probe(self.reader, sources)
+        rules = list(self.loaded.rules.active)
+        rules_sig = _rules_signature(rules)
+
+        if not sources:
+            self.warnings.append(
+                "未配置任何日志源（targets.log_sources 为空）：日志类规则全部无结论，"
+                "本轮结果不能代表系统状态"
+            )
+
+        # ---- 1. 逐源判断增量：签名一致就复用上轮结论
+        events_by_source: dict[str, list] = {}
+        signatures: dict[str, str] = {}
+        reused: dict[str, bool] = {}
+        cached_findings: dict[str, list[Finding]] = {}
+
+        for source, coverage in zip(sources, coverages):
+            reused[source.name] = False
+            if coverage.status != STATUS_OK or not coverage.path:
+                continue
+            try:
+                stat = self.reader.stat(coverage.path)
+            except READ_ERRORS as exc:
+                mark_unreadable(coverage, f"无法取得文件状态：{exc}")
+                continue
+
+            signature = (
+                f"{self.loaded.digest}|{rules_sig}|{coverage.path}|"
+                f"{stat.inode}|{stat.size}|{stat.mtime}"
+            )
+            signatures[source.name] = signature
+
+            if mode != MODE_INCREMENTAL:
+                continue
+            cached = state.load_source(source.name)
+            if cached is None or cached.get("signature") != signature:
+                continue
+            reused[source.name] = True
+            coverage.lines = int(cached.get("lines") or 0)
+            cached_findings[source.name] = [
+                finding_from_dict(item) for item in cached.get("findings") or []
+            ]
+
+        # ---- 2. 只解析需要重跑的源
+        for source, coverage in zip(sources, coverages):
+            if coverage.status != STATUS_OK or reused.get(source.name):
+                continue
+            preprocessor = Preprocessor(
+                now=started,
+                # 契约 v1.1 第 9 条：merge_window_seconds 默认 None = 不合并。
+                # 这个开关会改变"5 分钟内失败 N 次"的计数结果，不能有隐含默认值。
+                merge_multiline=self._merge_windows.get(source.name) is not None,
+                window_seconds=self._merge_windows.get(source.name),
+                host_default=source.host or "localhost",
+            )
+            try:
+                events_by_source[source.name] = list(
+                    preprocessor.iter_events(self.reader, source)
+                )
+            except Exception as exc:  # noqa: BLE001 - 单源读失败不该中断整轮
+                mark_unreadable(coverage, f"解析失败：{type(exc).__name__}: {exc}")
+                events_by_source[source.name] = []
+                self.warnings.append(
+                    f"日志源 {source.name} 解析失败（{type(exc).__name__}: {exc}），"
+                    "依赖它的规则本轮无结论"
+                )
+                continue
+            coverage.lines = preprocessor.stats.lines
+
+        # ---- 3. 组装 Context 并并发执行
+        ctx = Context(
+            reader=self.reader,
+            config=self.app,
+            cache=state,
+            logger=self.logger,
+            dry_run=self.app.tool.dry_run,
+            extras={
+                "events_by_source": events_by_source,
+                "events": [e for evs in events_by_source.values() for e in evs],
+                "log_sources": sources,
+                "reused_sources": [name for name, flag in reused.items() if flag],
+                "run_id": run_id,
+                "config_digest": self.loaded.digest,
+            },
+        )
+
+        available = {
+            source.name
+            for source, coverage in zip(sources, coverages)
+            if coverage.status == STATUS_OK
+        }
+        tasks = self._run_tasks(
+            rules, ctx, available, reused, cached_findings, configured=set(reused)
+        )
+
+        # ---- 4. 去重 + 汇总
+        window = int(self.app.alert.dedup_window_minutes)
+        emitted: list[Finding] = []
+        suppressed: list[Finding] = []
+        for finding in self._collect_findings(tasks, coverages, sources):
+            try:
+                send, _reason = state.should_emit(
+                    finding.fingerprint,
+                    rule_id=finding.rule_id,
+                    level=finding.level,
+                    host=finding.host,
+                    subject=finding.subject,
+                    window_minutes=window,
+                    now=started,
+                    run_id=run_id,
+                )
+            except Exception as exc:  # noqa: BLE001 - 状态库写失败不能丢结论
+                self.warnings.append(f"去重状态写入失败（{exc}），本条按新发现处理")
+                send = True
+            (emitted if send else suppressed).append(finding)
+
+        finished = _utcnow()
+        result = RunResult(
+            run_id=run_id,
+            started_at=started,
+            finished_at=finished,
+            mode=mode,
+            tasks=tasks,
+            findings=emitted,
+            suppressed=suppressed,
+            coverage=coverages,
+            warnings=list(self.warnings),
+            reused_sources=reused,
+            dry_run=self.app.tool.dry_run,
+            config_digest=self.loaded.digest,
+        )
+
+        self._persist(state, result, signatures, reused, tasks)
+        return result
+
+    # ---------------------------------------------------------------- 规则执行
+    def _run_tasks(
+        self,
+        rules: Sequence[RuleDef],
+        ctx: Context,
+        available: set[str],
+        reused: dict[str, bool],
+        cached_findings: dict[str, list[Finding]],
+        *,
+        configured: set[str],
+    ) -> list[task_mod.TaskResult]:
+        results: dict[str, task_mod.TaskResult] = {}
+        pending: list[RuleDef] = []
+
+        for rule in rules:
+            source = str(rule.params.get("source") or "")
+            if source and reused.get(source):
+                cached = [
+                    f for f in cached_findings.get(source, []) if f.rule_id == rule.id
+                ]
+                results[rule.id] = task_mod.TaskResult(
+                    rule_id=rule.id,
+                    checker_id=rule.checker,
+                    status=task_mod.STATUS_REUSED,
+                    findings=cached,
+                    source=source,
+                )
+                continue
+            if source and source not in available:
+                # 依赖的日志源没有数据：结论为空，但**必须**与"读了没问题"区分开。
+                # 这里刻意分成两种话术，因为修法完全不同：
+                #   未配置 → 改配置；未读到 → 查目标机上的路径/权限
+                is_configured = source in configured
+                results[rule.id] = task_mod.TaskResult(
+                    rule_id=rule.id,
+                    checker_id=rule.checker,
+                    status=task_mod.STATUS_BLOCKED,
+                    source=source,
+                    message=(
+                        f"日志源 {source!r} 未读到（候选路径都不存在），本条无结论"
+                        if is_configured
+                        else f"规则引用的日志源 {source!r} 未在 targets.log_sources 中配置，"
+                        "本条无结论（配置不一致）"
+                    ),
+                )
+                if not is_configured:
+                    self.warnings.append(
+                        f"规则 {rule.id!r} 的 params.source={source!r} "
+                        "没有对应的 log_sources 条目，这条规则永远不会产出结论"
+                    )
+                continue
+            pending.append(rule)
+
+        if not pending:
+            return [results[rule.id] for rule in rules]
+
+        workers = max(1, min(self.max_workers, len(pending)))
+        with self._engine_factory(workers) as pool:
+            futures = {
+                pool.submit(
+                    task_mod.execute,
+                    rule,
+                    ctx,
+                    timeout=self.task_timeout,
+                    resolver=self._resolver,
+                ): rule
+                for rule in pending
+            }
+            for future, rule in futures.items():
+                try:
+                    results[rule.id] = future.result()
+                except Exception as exc:  # pragma: no cover - execute 内部已兜底
+                    results[rule.id] = task_mod.TaskResult(
+                        rule_id=rule.id,
+                        checker_id=rule.checker,
+                        status=task_mod.STATUS_ERROR,
+                        message=f"调度失败：{type(exc).__name__}: {exc}",
+                    )
+
+        return [results[rule.id] for rule in rules]
+
+    # ---------------------------------------------------------------- 汇总
+    def _collect_findings(
+        self,
+        tasks: Sequence[task_mod.TaskResult],
+        coverages: Sequence[SourceCoverage],
+        sources: Sequence[LogSource],
+    ) -> list[Finding]:
+        collected: list[Finding] = []
+        for item in tasks:
+            if item.status in (task_mod.STATUS_OK, task_mod.STATUS_REUSED):
+                collected.extend(item.findings)
+
+        # 日志源缺失 → info 级 data_source_missing（契约 §5.3：不中断本轮）
+        for coverage, source in zip(coverages, sources):
+            finding = missing_finding(coverage, source)
+            if finding is not None:
+                collected.append(finding)
+        return collected
+
+    # ---------------------------------------------------------------- 落盘
+    def _persist(
+        self,
+        state: StateStore,
+        result: RunResult,
+        signatures: dict[str, str],
+        reused: dict[str, bool],
+        tasks: Sequence[task_mod.TaskResult],
+    ) -> None:
+        """把本轮的源签名与该源产出的结论写回状态库（供下轮增量复用）。"""
+        by_source: dict[str, list[Finding]] = {}
+        for item in tasks:
+            if item.source and item.status in (task_mod.STATUS_OK, task_mod.STATUS_REUSED):
+                by_source.setdefault(item.source, []).extend(item.findings)
+
+        for source_name, signature in signatures.items():
+            coverage = next(
+                (c for c in result.coverage if c.name == source_name), None
+            )
+            path = coverage.path if coverage else None
+            try:
+                stat = self.reader.stat(path) if path else None
+            except READ_ERRORS:
+                stat = None
+            try:
+                state.save_source(
+                    source_name,
+                    signature=signature,
+                    path=path,
+                    inode=getattr(stat, "inode", 0),
+                    size=getattr(stat, "size", 0),
+                    mtime=getattr(stat, "mtime", 0.0),
+                    lines=coverage.lines if coverage else 0,
+                    findings=by_source.get(source_name, []),
+                    now=result.finished_at,
+                )
+            except Exception as exc:  # noqa: BLE001
+                result.warnings.append(f"增量状态写入失败（{source_name}）：{exc}")
+
+        try:
+            state.record_run(
+                result.run_id,
+                started_at=result.started_at,
+                finished_at=result.finished_at,
+                config_digest=result.config_digest,
+                mode=result.mode,
+                findings=len(result.findings),
+                suppressed=len(result.suppressed),
+                failed=len(result.failed_tasks),
+                summary=result.summary(),
+            )
+        except Exception as exc:  # noqa: BLE001
+            result.warnings.append(f"巡检记录写入失败：{exc}")
+
+    # ---------------------------------------------------------------- 配置视图
+    def _log_sources(self) -> list[LogSource]:
+        sources: list[LogSource] = []
+        self._merge_windows = {}
+        for item in self.app.targets.log_sources:
+            sources.append(LogSource.from_config(item.model_dump()))
+            self._merge_windows[item.name] = item.merge_window_seconds
+        return sources
+
+
+def _rules_signature(rules: Sequence[RuleDef]) -> str:
+    """生效规则集的指纹。
+
+    配置指纹（``loaded.digest``）只覆盖配置文件与规则文件的**字节内容**，
+    命令行 ``-s ssh_brute_force.params.failed_attempts=5`` 这种覆盖不在里面。
+    增量缓存若只看 digest，现场调完阈值重跑会拿到旧结论 —— 这正是最需要它准的时候。
+    """
+    payload = []
+    for rule in sorted(rules, key=lambda item: item.id):
+        params = json.dumps(
+            rule.params, sort_keys=True, ensure_ascii=False, default=str
+        )
+        payload.append(f"{rule.id}|{rule.checker}|{rule.level}|{params}")
+    return hashlib.sha256("\n".join(payload).encode("utf-8")).hexdigest()[:16]
+
+
+__all__ = [
+    "InspectionEngine",
+    "MODE_AUTO",
+    "MODE_FULL",
+    "MODE_INCREMENTAL",
+    "RunResult",
+]

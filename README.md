@@ -3,9 +3,10 @@
 运行于内网的轻量级安全巡检工具，零外网依赖。对主机日志、文件完整性、配置合规做周期性巡检，
 输出**可解释告警（证据链）**与**等保 2.0 合规证据**，支持**快照回放**与**增量巡检**。
 
-> 当前状态：第 4 周 · 契约 v1.2 已冻结 · B 的 M1–M5 全部合入（reader / preprocess /
-> checks / baseline / snapshot 回放），442 个用例通过。**巡检引擎（并发调度）仍未接入**，
-> `inspect run` 目前只做配置校验与规模汇报，不执行任何检查项。
+> 当前状态：第 5 周 · 契约 v1.2 已冻结 · B 的 M1–M5 全部合入（reader / preprocess /
+> checks / baseline / snapshot 回放），A 的 M4 巡检引擎已接入：并发调度、超时隔离、
+> 冷静期去重、按日志源的增量复用、SQLite WAL 状态库。**526 个用例通过，覆盖率 93%。**
+> 报告生成（HTML/JSON/MD）由 C 在 M5 接入，`inspect report` 目前仍是占位。
 
 ## 文档索引
 
@@ -16,6 +17,7 @@
 | [docs/lab.md](docs/lab.md) | 靶场三节点搭建、24 项缺陷植入清单、检出率验证方法 | 需要真机验证时 |
 | [docs/event-fields.md](docs/event-fields.md) | `Event.fields` 键名契约（核心 5 键 + 7 可选） | 写解析器或 checker 时 |
 | [docs/log-sources.md](docs/log-sources.md) | 各发行版日志路径与格式调研表 | 部署到新系统时 |
+| [docs/a-delivery-m4.md](docs/a-delivery-m4.md) | M4 引擎交付说明：调度 / 去重 / 增量 / 状态库的六个决定 | 接引擎、写报告、做答辩时 |
 
 ## 团队与分工
 
@@ -55,7 +57,7 @@ intranet-inspection/
 │   ├── registry.py              # A · Checker 注册表
 │   ├── cli.py                   # A · Typer 入口
 │   ├── config/                  # A · 配置解析（errors / yamlio / schema / rules / loader / reload）
-│   ├── engine/                  # A · 线程池调度、超时隔离、状态缓存
+│   ├── engine/                  # A · params / coverage / task / state / runner（并发+去重+增量）
 │   ├── reader/                  # B · FileReader / SnapshotReader
 │   ├── preprocess/              # B · 清洗、归一化、字段抽取
 │   ├── checks/                  # B 主 · 各检查项
@@ -78,8 +80,16 @@ inspect checkers                     # 列出已注册的检查项（导入 chec
 inspect baseline show                # 查看哈希基线：文件数、创建时间、被跳过的路径
 inspect baseline accept --roots /etc --dry-run   # 升级后先预览会接受哪些变更
 inspect baseline accept --roots /etc --reason "apt upgrade openssh" --operator kiwi
-inspect run                          # 校验 + 加载 + 摘要输出（引擎 M4 接入）
+inspect run                          # 执行一轮巡检：探测数据源 → 并发检查 → 去重 → 结论
+inspect run --mode full              # 忽略增量缓存，全部重跑（FR-9.4）
+inspect run -q --no-fail-on-high     # 只输出结论；即使有高危也返回 0（给看板用）
+inspect state show                   # 状态库：记住多少指纹、缓存哪些源、最近几轮
+inspect state reset --yes            # 清空记忆（下一轮会把老问题当新问题重发一遍）
 ```
+
+> **退出码**：`0` 无高危 / `1` 存在高危（含被冷静期拦下的）/ `2` 引擎起不来。
+> 被冷静期拦下也算高危，是因为"一小时前通知过"不等于"问题没了"——
+> 每 5 分钟跑一次的定时任务若因此返回 0，监控面板会显示"恢复正常"。
 
 > `baseline accept` 是**运维唯一的安全出口**：包管理器升级后 `/usr/bin` 下几十个文件哈希全变，
 > 没有"确认这批变更是合法的"的命令，运维只会把规则关掉。所以它默认要 `--dry-run` 预览，

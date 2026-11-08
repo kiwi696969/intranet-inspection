@@ -99,7 +99,10 @@ rules:
       report_added: true
       report_deleted: true
       report_modified: true
-      ignore_mtime: false      # 只比内容哈希，不比 mtime
+      # 曾经这里有个 ignore_mtime: false —— FileIntegrityParams 没有这个字段，
+      # 属于"写了也没人读"的死键（M4 接引擎时参数注入当场报错才发现）。
+      # 实际上判定本来就只看内容哈希（见 checks/baseline.py），mtime 仅作参考，
+      # 这个开关不存在也不影响行为，故删除而不是补实现。
     description: 关键文件与基线哈希不一致，或出现非预期的新增/删除
 
   - id: world_writable_sensitive
