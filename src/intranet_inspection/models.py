@@ -70,6 +70,7 @@ class Finding:
     title: str
     subject: str
     evidence: Evidence
+    host: str = "localhost"
     compliance: list[str] = field(default_factory=list)
     detail: str = ""
     found_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
@@ -89,8 +90,14 @@ class Finding:
 
     @property
     def fingerprint(self) -> str:
-        """去重指纹。不含时间戳，同一问题重复出现时保持一致。"""
-        payload = f"{self.rule_id}|{self.subject}|{self.evidence.summary()}"
+        """去重指纹。**只由语义身份决定，不含时间、行号、偏移等易变信息。**
+
+        契约要求：同一问题跨轮次必须得到同一指纹，否则冷静期去重失效。
+        历史实现把 ``evidence.summary()``（内含 ``文件:行号``）算进指纹，
+        实测同一攻击仅因日志增长导致行号变化，指纹就会变（1221 → 1450 即变），
+        去重完全失效。位置属于"证据"，不属于"身份"，故从指纹中剔除。
+        """
+        payload = f"{self.rule_id}|{self.host}|{self.subject}"
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
     def to_dict(self) -> dict[str, Any]:
@@ -99,6 +106,7 @@ class Finding:
             "level": self.level.value,
             "title": self.title,
             "subject": self.subject,
+            "host": self.host,
             "detail": self.detail,
             "compliance": self.compliance,
             "fingerprint": self.fingerprint,

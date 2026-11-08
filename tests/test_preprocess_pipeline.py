@@ -1,0 +1,136 @@
+"""多行合并与流水线测试（FR-2.3 / 契约 §三 Reader → Event）。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from intranet_inspection.preprocess import Preprocessor, merge_lines
+from intranet_inspection.preprocess.multiline import MultiLineMerger
+from intranet_inspection.reader import FileReader, LogSource
+
+FIXTURES = Path(__file__).parent / "fixtures" / "logs"
+
+
+def _lines(name: str):
+    return list(FileReader().iter_lines(str(FIXTURES / name)))
+
+
+# --------------------------------------------------------------- 多行合并
+
+
+def test_java_stack_merged_into_one_record():
+    records = merge_lines(_lines("app_multiline.log"))
+    first = records[0]
+    assert first.start_lineno == 1
+    assert first.end_lineno == 8
+    assert first.merged
+    assert "Caused by:" in first.text
+    assert "... 27 more" in first.text
+
+
+def test_line_count_matches_fixture_readme():
+    """README 说 12 行 → 5 条。逐行规则（不合窗口）给出的正是 5 条。"""
+    records = merge_lines(_lines("app_multiline.log"))
+    assert [r.start_lineno for r in records] == [1, 9, 10, 11, 12]
+
+
+def test_window_merge_same_thread():
+    """同线程 + 2 秒内：上传 WARN 与拦截 ERROR 合成一条（README 的另一种读法）。"""
+    records = merge_lines(_lines("app_multiline.log"), window_seconds=2.0)
+    assert [r.start_lineno for r in records] == [1, 9, 10, 12]
+    assert "path traversal attempt blocked" in records[2].text
+
+
+def test_window_merge_requires_same_thread():
+    """不同线程即使时间相邻也不合并，否则会把两个请求揉成一个。"""
+    lines = [
+        (1, "2026-11-08T13:00:00.000+08:00 INFO [t-1] a.B - one"),
+        (2, "2026-11-08T13:00:00.500+08:00 INFO [t-2] a.B - two"),
+    ]
+    assert len(merge_lines(lines, window_seconds=5.0)) == 2
+
+
+def test_file_starting_mid_stack_is_not_dropped():
+    """日志被轮转后从堆栈中间开始：第一行没有时间戳，也要成一条记录。"""
+    merger = MultiLineMerger()
+    assert merger.feed(1, "\tat com.example.Foo.bar(Foo.java:10)") == []
+    finished = merger.flush()
+    assert len(finished) == 1 and finished[0].start_lineno == 1
+
+
+def test_max_lines_guard():
+    merger = MultiLineMerger(max_lines=3)
+    merger.feed(1, "2026-11-08T13:00:00Z INFO x - start")
+    for i in range(2, 20):
+        merger.feed(i, f"\tat frame{i}")
+    record = merger.flush()[0]
+    assert "超出 max_lines" in record.text
+
+
+# --------------------------------------------------------------- 流水线
+
+
+def _source(name: str, fmt: str) -> LogSource:
+    return LogSource(name=name.replace(".", "_"), candidates=(str(FIXTURES / name),), fmt=fmt)
+
+
+def test_pipeline_auth_ubuntu_event_count():
+    pre = Preprocessor()
+    events = list(pre.iter_events(FileReader(), _source("auth_ubuntu24.log", "syslog")))
+    assert len(events) == 27
+    assert pre.stats.events == 27 and pre.stats.parse_failures == 0
+
+
+def test_pipeline_centros_failure_events():
+    events = list(Preprocessor().iter_events(FileReader(), _source("auth_centos7_secure.log", "syslog")))
+    failures = [e for e in events if e.fields["action"] == "auth_failure"]
+    assert len(failures) == 11
+    assert all(e.fields["src_ip"] == "192.168.96.1" for e in failures)
+
+
+def test_pipeline_nginx_events_not_merged():
+    """Web 日志一行一请求，绝不能按多行合并（否则整份文件并成一条）。"""
+    events = list(Preprocessor().iter_events(FileReader(), _source("nginx_access.log", "nginx")))
+    assert len(events) == 14
+    assert {e.fields["status"] for e in events} >= {200, 401, 404}
+
+
+def test_pipeline_locator_points_to_start_line():
+    events = list(Preprocessor().iter_events(FileReader(), _source("app_multiline.log", "app")))
+    first = events[0]
+    assert first.locator.endswith("app_multiline.log:1")
+    assert "\n" in first.fields["message"]  # 合并后的正文含堆栈
+    assert first.raw.startswith("2026-11-08T13:22:01")  # raw 仍只是首行
+
+
+def test_pipeline_events_are_utc_and_ordered():
+    events = list(Preprocessor().iter_events(FileReader(), _source("auth_ubuntu24.log", "syslog")))
+    assert all(e.ts.utcoffset().total_seconds() == 0 for e in events)
+    assert events == sorted(events, key=lambda e: e.ts)
+
+
+def test_pipeline_ts_inherited_for_continuation():
+    events = list(Preprocessor().iter_events(FileReader(), _source("app_multiline.log", "app")))
+    assert events[0].fields["action"] == "auth_failure"
+
+
+def test_pipeline_missing_source_yields_nothing():
+    source = LogSource(name="nope", candidates=("/no/such/file.log",), fmt="syslog")
+    reader = FileReader()
+    assert list(Preprocessor().iter_events(reader, source)) == []
+    assert reader.coverage[0].status == "missing"
+
+
+def test_pipeline_unknown_format_raises():
+    source = _source("auth_ubuntu24.log", "tomcat-xyz")
+    with pytest.raises(KeyError):
+        list(Preprocessor().iter_events(FileReader(), source))
+
+
+def test_pipeline_stats_describe():
+    pre = Preprocessor()
+    list(pre.iter_events(FileReader(), _source("nginx_access.log", "nginx")))
+    assert "lines=14" in pre.stats.describe()
+    assert "events=14" in pre.stats.describe()

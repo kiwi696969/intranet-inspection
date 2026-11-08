@@ -114,12 +114,22 @@ def test_read_auth_log():
 **不要在测试里写 `open()`**——用 `ctx.reader`，或用 `FileReader` 直接指向这里。
 这是契约铁律 1 的要求，也让快照回放能复用同一批测试。
 
+## 样本来源与"待补"的现状
+
+**已补（B，11-08）**：`gbk_encoded.log`、`broken_utf8.log` —— 静态样本，直接提交，见 `test_reader_encoding.py`。
+
+**不做成静态文件**：`auth.log.size_shrink`、`auth.log.rotated`。
+
+这两者的语义是「**读取过程中文件状态变了**」——截断发生在 `stat` 之后、读取之前；轮转发生在两次巡检之间。静态文件无法表达这种时序，即使造出来，测的也只是"文件变小了会怎样"，而不是真正的截断检测逻辑。
+
+正确做法是用 `scripts/make_rotation_fixtures.py` **在现场造**：脚本按时间线依次写文件、rename、truncate，让被测代码经历真实的状态迁移。这样测试才和线上一致。
+
+**用脚本生成、不进 git**：`huge_10w.log`（`scripts/make_huge_log.py`）。产出落在 `tests/fixtures/logs/_generated/`，已在 `.gitignore` 中忽略——体积大、可重建，提交进去只会让 clone 变慢。
+
+---
+
 ## 待补样本
 
 以下场景还没造样本，需要时再加：
 
-- `auth.log.size_shrink` —— 文件被截断（截断检测）
-- `auth.log.rotated` —— 轮转后 inode 变化
-- `gbk_encoded.log` —— GBK 编码（Windows 导出日志）
-- `broken_utf8.log` —— 混入非法字节（编码回退链）
-- `huge_10w.log` —— 10 万行（性能测试，不要提交到 git，用脚本生成）
+- `huge_10w.log` —— 10 万行（性能测试，不要提交到 git，用 `scripts/make_huge_log.py` 生成）

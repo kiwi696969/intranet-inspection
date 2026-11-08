@@ -1,7 +1,8 @@
-# 接口契约 v0
+# 接口契约 v1.1
 
 > 冻结日期：第 1 周（2026-11-10）
-> 状态：草案，待全员确认后冻结
+> 状态：**已冻结**。v1.1 为向后兼容增补（新增 `Reader.read_bytes`、`Finding.host`、
+> 字段键名对齐），不破坏任何既有实现。
 > 维护人：A（架构与核心引擎）
 
 **这份文档不是说明文档，是硬约束。** B 和 C 在各自分支上按此并行开发，第 2 周开始不接受"接口对不上"作为延期理由。
@@ -45,7 +46,7 @@ for lineno, line in ctx.reader.iter_lines("/var/log/auth.log"): ...
 | `ts` | `datetime` | 统一为 UTC | B（preprocess） | 全部 checker |
 | `source` | `str` | 日志源标识，如 `sshd` | B | checker |
 | `host` | `str` | 主机名 | B | 关联分析 |
-| `fields` | `dict` | 抽取字段：ip / user / port / path / status | B | checker |
+| `fields` | `dict` | 抽取字段。**键名以 `docs/event-fields.md` 为准**：核心 `user / src_ip / action / unit / message`（键必存在，缺值为 `None`），可选 `port / path / status / method / ua / user_valid / dst_ip`；`action` 取值受 12 值闭集约束 | B | checker |
 | `raw` | `str` | 原始行文本 | B | **证据链** |
 | `locator` | `str` | `file:line`，如 `/var/log/auth.log:1221` | B | **证据链** |
 
@@ -60,10 +61,21 @@ for lineno, line in ctx.reader.iter_lines("/var/log/auth.log"): ...
 | `title` | `str` | 一句话结论 | checker |
 | `subject` | `str` | 目标对象（文件路径 / 账号 / 主机） | checker |
 | `evidence` | `Evidence` | 证据链，必填 | checker |
+| `host` | `str` | 归属主机，默认 `localhost`（v1.1 新增，多主机巡检必需） | checker |
 | `compliance` | `list[str]` | 等保条款 ID，如 `["8.1.4.1"]` | 配置注入 |
 | `fingerprint` | `str` | 去重指纹，属性自动计算 | 基类 |
 
-**fingerprint 规则**：`sha256(rule_id + subject + 证据摘要)[:16]`，**不含时间戳**。同一问题在同一对象上重复出现时指纹必须保持一致，C 的去重和冷静期依赖它。
+**fingerprint 规则（v1.1 修正）**：`sha256(rule_id + host + subject)[:16]`。
+
+**位置信息禁止参与指纹计算。** 历史实现把 `evidence.summary()`（内含 `文件:行号`）算了进去，实测证明会导致去重完全失效：
+
+```
+同一主机、同一规则、同一攻击源
+10-01 跑：/var/log/auth.log:1221  → 指纹 64701bc6da223e94
+10-02 跑：/var/log/auth.log:1450  → 指纹 ee768a0843a82a7e   ← 变了
+```
+
+日志每天都在增长，行号每天都在变，于是同一问题每天都被当成新问题，冷静期形同虚设，运维第二天就会关掉告警。**位置属于"证据"，不属于"身份"**——它留在 `evidence.locations` 里供人查看，但不进指纹。
 
 ### Evidence —— 证据链
 
@@ -96,9 +108,20 @@ class Reader(Protocol):
     def exists(self, path: str) -> bool: ...
     def stat(self, path: str) -> FileStat: ...
     def read_text(self, path: str, encoding: str | None = None) -> str: ...
+    def read_bytes(self, path: str) -> bytes: ...          # v1.1 新增
     def iter_lines(self, path: str) -> Iterator[tuple[int, str]]: ...
     def glob(self, pattern: str) -> list[str]: ...
 ```
+
+**`read_bytes` 的语义（v1.1，采纳 B 的提案）：**
+
+1. 返回**原始字节**，不做解码，不做换行归一化（`\r\n` 保持 `\r\n`，BOM 保留）
+2. 压缩归档返回**解压后**的字节——要算的是内容哈希，压缩包哈希会因重新压缩而变
+3. 实现方只读，与铁律 3 一致
+
+为什么不能绕：哈希模块若直接 `Path.read_bytes()` 就绕开了 `ctx.reader`（违反铁律 1），快照回放时读到的是当下真实文件而非历史快照；若用 `read_text().encode()`，GBK/UTF-16 文件经编解码后字节已变，SHA-256 必然算错。
+
+**关于扩展参数**：`iter_lines` 允许以「仅关键字 + 默认值」的方式扩展参数（B 侧已有 `encoding` / `start_line` / `follow_rotation`），这种扩展不算破坏契约；改动既有参数顺序或语义才算。
 
 两个实现：
 

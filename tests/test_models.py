@@ -119,6 +119,36 @@ class TestFinding:
         b = make_finding(rule_id="suid_unexpected")
         assert a.fingerprint != b.fingerprint
 
+    def test_fingerprint_ignores_evidence_location(self):
+        """回归：行号变化不得影响指纹。
+
+        日志天天增长，同一攻击明天出现在 1450 行、今天在 1221 行。
+        历史上 evidence.summary() 含行号被算进指纹，导致同一问题每天
+        指纹都不同，冷静期去重完全失效（实测 64701bc6 → ee768a08）。
+        """
+        a = make_finding()
+        a.evidence.locations = ["/var/log/auth.log:1221"]
+        b = make_finding()
+        b.evidence.locations = ["/var/log/auth.log:1450"]
+        assert a.fingerprint == b.fingerprint
+
+    def test_fingerprint_ignores_hash_diff(self):
+        """哈希差异是证据，不是身份：同一文件再次被改仍是同一个问题。"""
+        a = make_finding()
+        a.evidence.hash_diff = "aaa -> bbb"
+        b = make_finding()
+        b.evidence.hash_diff = "bbb -> ccc"
+        assert a.fingerprint == b.fingerprint
+
+    def test_fingerprint_changes_with_host(self):
+        """多主机巡检：同一规则、同一对象、不同主机必须是两条告警。"""
+        a = make_finding(host="192.168.96.129")
+        b = make_finding(host="192.168.96.130")
+        assert a.fingerprint != b.fingerprint
+
+    def test_host_defaults_to_localhost(self):
+        assert make_finding().host == "localhost"
+
     def test_fingerprint_is_16_hex(self):
         fp = make_finding().fingerprint
         assert len(fp) == 16

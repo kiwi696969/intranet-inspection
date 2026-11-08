@@ -36,6 +36,15 @@ class Reader(Protocol):
 
     def read_text(self, path: str, encoding: str | None = None) -> str: ...
 
+    def read_bytes(self, path: str) -> bytes:
+        """原始字节，不做解码与换行归一化。哈希校验必须走这里。
+
+        ``read_text().encode()`` 不成立：GBK/UTF-16-BOM 文件读成 str 再
+        encode 成 UTF-8，字节已经变了，SHA-256 必然算错。
+        压缩归档返回解压后的字节——要算的是内容哈希，不是压缩包哈希。
+        """
+        ...
+
     def iter_lines(self, path: str) -> Iterator[tuple[int, str]]:
         """按行迭代，返回 (行号, 内容)。大文件必须流式，禁止 readlines。"""
         ...

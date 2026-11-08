@@ -11,6 +11,8 @@ build/
 .pytest_cache/
 .coverage
 htmlcov/
+# 样本生成器产出（make_huge_log.py / make_rotation_fixtures.py），体积大、可重建
+tests/fixtures/logs/_generated/
 
 # 工具运行产物
 var/
