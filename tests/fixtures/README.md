@@ -1,0 +1,125 @@
+# 测试样本说明
+
+这些是**手工构造的日志样本**，用于单元测试和 CI。所有样本不含任何真实主机数据，
+IP 使用 `192.168.96.0/24`（靶场网段，RFC1918 私有）和 `203.0.113.0/24`（RFC5737 文档专用段）。
+
+## 为什么需要这批样本
+
+`FileReader` / `preprocess` / `checks` 的测试**不能依赖真实机器**：
+
+- CI 跑在 GitHub 的 runner 上，那里没有你的靶场，也没有 `/var/log/auth.log`
+- 真实日志内容每天都在变，写成断言第二天就挂
+- 权限、轮转、编码这些边界情况，真实环境里等不到
+
+所以先把样本固化在这里，任何人 clone 下来都能跑全部测试。
+
+## 样本清单
+
+| 文件 | 覆盖的日志格式 | 主要用途 |
+|---|---|---|
+| `logs/auth_ubuntu24.log` | syslog，**ISO8601 高精度**时间戳 | Ubuntu 22.04+/24.04、RHEL 9 的认证日志 |
+| `logs/auth_centos7_secure.log` | syslog，**传统**时间戳 | CentOS 7/8、Ubuntu 20.04 的 `/var/log/secure` |
+| `logs/nginx_access.log` | nginx combined | Web 攻击痕迹识别、字段抽取 |
+| `logs/app_multiline.log` | 应用日志，含 Java 堆栈 | 多行事件合并 |
+
+## 两套时间戳格式必须都支持（最容易踩的坑）
+
+同一份认证日志，不同发行版写出来的时间戳格式完全不同：
+
+```
+# Ubuntu 24.04 / RHEL 9（高精度 ISO8601）
+2026-11-08T13:21:02.401221+08:00 lab-ubuntu sshd[2048]: Failed password for ...
+
+# CentOS 7 / Ubuntu 20.04（传统格式，注意日期是空格补位的 "Nov  8"）
+Nov  8 13:21:02 lab-centos7 sshd[2048]: Failed password for ...
+```
+
+已实测确认：Ubuntu 24.04 的 `/etc/rsyslog.conf` 里**没有** `$ActionFileDefaultTemplate
+RSYSLOG_TraditionalFileFormat` 指令，即默认输出高精度格式。老系统则有这条指令。
+
+预处理模块的时间解析必须同时吃这两种，**并且传统格式没有年份**——需要按「当前年份，
+跨年时回退一年」的规则补全。这个细节不写对，12 月底做的测试到 1 月就报错。
+
+## 预期检出结果（供 C 写断言）
+
+### `auth_ubuntu24.log` —— 27 行
+
+| 规则 | 预期 | 依据 |
+|---|---|---|
+| `ssh_brute_force` | **触发，critical** | 192.168.96.1 失败 13 次（阈值 10），且第 17 行出现 Accepted → `success_after_fail` 升级 |
+| `ssh_root_login` | **触发，medium** | 第 19 行 root 从 192.168.96.129 登录成功 |
+| `sudo_failure` | **不触发** | 失败 3 次，阈值 5，属对照组 |
+| `ssh_brute_force`（203.0.113.45） | **不触发** | 失败 3 次，未达阈值，属对照组 |
+
+这份样本是故意同时包含「正例 + 反例 + 升级场景」的。断言时要注意：
+`ssh_brute_force` 应产出 **1 条**（按 IP 聚合），不是 13 条。
+
+### `auth_centos7_secure.log` —— 15 行
+
+| 规则 | 预期 | 依据 |
+|---|---|---|
+| `ssh_brute_force` | **触发，critical** | 失败 11 次 + 第 12 行 Accepted root |
+| `ssh_root_login` | **触发，medium** | 第 12 行 |
+
+注意第 14 行的 sudo 格式与 Ubuntu **完全不同**：
+
+```
+# CentOS 风格
+Nov  8 13:22:40 lab-centos7 sudo:   msfadmin : 3 incorrect password attempts ; TTY=pts/0 ...
+
+# Ubuntu 风格
+2026-11-08T13:24:10 lab-ubuntu sudo: pam_unix(sudo:auth): authentication failure; logname=...
+```
+
+`sudo_failure` 的正则要能同时匹配这两种，否则在 CentOS 上永远 0 告警。
+
+### `nginx_access.log` —— 14 行
+
+| 规则 | 预期 | 依据 |
+|---|---|---|
+| `web_scan_detect`（待实现） | **触发** | 5 条 Nikto UA + 探测 `/admin.php` `/.git/config` `/backup.zip` `/shell.php` |
+| `sql_injection`（待实现） | **触发** | 2 条 sqlmap UA + `%27%20OR%20%271%27%3D%271` / `SLEEP(5)` |
+| `web_login_bruteforce`（待实现） | **触发** | 同一 IP 对 `/login` 3 次 401 后 1 次 200 |
+
+这三条规则还没写进 `rules/builtin.yaml`，**归 B**（web 类检测）。样本已就位。
+
+### `app_multiline.log` —— 12 行，预期合并为 5 条事件
+
+| 原始行 | 预期 |
+|---|---|
+| 1–8 | **合并为 1 条事件**（`ERROR` + 6 行 Java 堆栈 + `... 27 more`） |
+| 9 | 1 条 |
+| 10–11 | 1 条（WARN 上传 + ERROR 拦截，同一次请求，可合并可不合，按时间间隔判断） |
+| 12 | 1 条 |
+
+判定依据：以时间戳开头的行为新事件起点，不以时间戳开头的续行归入上一条。
+**续行必须以 `\t` 或空格开头**才能被识别为堆栈，这是 Java/Python 堆栈的共同特征。
+
+样本里第 10 行的 `../../../etc/cron.d/backdoor.sh` 是路径穿越痕迹，留意不要被当作
+正常文件名过滤掉。
+
+## 使用方式
+
+```python
+# tests/test_reader.py
+from pathlib import Path
+
+FIXTURES = Path(__file__).parent / "fixtures" / "logs"
+
+def test_read_auth_log():
+    events = list(reader.iter_lines(str(FIXTURES / "auth_ubuntu24.log")))
+    assert len(events) == 27
+```
+
+**不要在测试里写 `open()`**——用 `ctx.reader`，或用 `FileReader` 直接指向这里。
+这是契约铁律 1 的要求，也让快照回放能复用同一批测试。
+
+## 待补样本
+
+以下场景还没造样本，需要时再加：
+
+- `auth.log.size_shrink` —— 文件被截断（截断检测）
+- `auth.log.rotated` —— 轮转后 inode 变化
+- `gbk_encoded.log` —— GBK 编码（Windows 导出日志）
+- `broken_utf8.log` —— 混入非法字节（编码回退链）
+- `huge_10w.log` —— 10 万行（性能测试，不要提交到 git，用脚本生成）

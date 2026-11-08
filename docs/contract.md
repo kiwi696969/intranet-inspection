@@ -153,7 +153,88 @@ class SshBruteForce:
 
 ---
 
-## 五、目录归属
+## 五、配置与规则加载约定
+
+### 5.1 规则定义独立成文件，主配置只放开关
+
+**明确结论：规则文件路径写在主配置里，但规则内容不写。**
+
+```
+config/prod.yaml          ← 主配置：目标、引擎、开关、覆盖值
+rules/builtin.yaml        ← 检测规则：id / level / checker / params
+rules/compliance.yaml     ← 等保映射 + 条款元数据（C 独占维护）
+```
+
+主配置里只保留：
+
+```yaml
+rules:
+  files:
+    - ../rules/builtin.yaml
+    - ../rules/compliance.yaml
+  enabled: []        # 空 = 全部启用
+  disabled: []       # 优先于 enabled
+  overrides:         # 只覆盖 params 里的指定键
+    ssh_brute_force:
+      params:
+        failed_attempts: 5
+```
+
+三条硬约定：
+
+1. **加载顺序即优先级**：`files` 按声明顺序加载，同 `id` 的规则后者覆盖前者，**且必须记一条 `warning`**。否则规则被静默覆盖后排查极痛苦（改了没生效，找不到原因）。
+2. **相对路径基准是配置文件所在目录**，不是进程 CWD。用户从任何目录启动，结果必须一致。
+3. **`rules/` 目录本身要纳入哈希基线**。规则文件被改 = 检测逻辑被绕过，这是巡检工具自身的攻击面。
+
+### 5.2 规则参数统一叫 `params`
+
+不同 checker 需要的参数结构完全不同（阈值 / 基线路径 / 正则 / 目标清单），不要为它们各造一套顶层字段。统一塞进 `params`，由各 checker 在 `run()` 开头自行校验，缺参数就抛异常并指明缺哪个键。
+
+**`params` 里的值必须全部可在主配置 `overrides` 中覆盖，不需要改代码。**
+
+### 5.3 日志路径用 `candidates`，不写死单一路径
+
+不同发行版的日志文件名不同，这是部署时最常见的现场问题：
+
+| 系统 | 认证日志 | 系统日志 |
+|---|---|---|
+| Debian / Ubuntu | `/var/log/auth.log` | `/var/log/syslog` |
+| RHEL / CentOS / 麒麟 / 统信 | `/var/log/secure` | `/var/log/messages` |
+
+所以 `log_sources` 用列表按序探测，取第一个存在的：
+
+```yaml
+log_sources:
+  - name: auth
+    format: syslog
+    candidates: [/var/log/auth.log, /var/log/secure]
+    optional: false
+```
+
+**语义必须定死：**
+
+- 顺序取第一个 `reader.exists()` 为真的候选；找到即停止，不再看后面的
+- 全部不存在且 `optional: false` → 产出一条 `data_source_missing`（info 级），**不中断本轮**
+- 全部不存在且 `optional: true` → 静默跳过（例：站点没装 nginx，没有 access.log 属正常）
+- 规则只通过 `params.source: auth` 引用逻辑名，**永远不出现真实路径**
+
+### 5.4 报告必须显式输出「数据源覆盖情况」
+
+这条不是格式要求，是安全要求。
+
+**读不到的日志，和读到但没有发现问题的日志，在报告里必须一眼可区分。** 否则「本次 0 条高危」会被读成「系统很安全」，而真相可能是 auth.log 根本没读到。
+
+报告固定包含一节：
+
+```
+数据源覆盖：auth ✓ /var/log/auth.log 4412 行
+           nginx_access ✗ 未找到（optional，跳过）
+           syslog ✓ /var/log/syslog 18203 行
+```
+
+---
+
+## 六、目录归属
 
 | 目录 | 归属 | 内容 |
 |---|---|---|
@@ -166,11 +247,13 @@ class SshBruteForce:
 | `src/intranet_inspection/alert/` | C | 多通道输出、分级、去重 |
 | `src/intranet_inspection/compliance/` | C | 等保条款映射、合规矩阵 |
 | `src/intranet_inspection/report/` | C | Jinja2 模板、报告生成 |
+| `rules/builtin.yaml` | A 主，全员可加规则 | 检测规则定义 |
+| `rules/compliance.yaml` | **C 独占** | 等保映射与条款元数据 |
 | `tests/` | 全员 | 各人对自己模块写测试 |
 
 ---
 
-## 六、分支与合并
+## 七、分支与合并
 
 - `main`：可发布状态，只接受来自 `dev` 的合并
 - `dev`：集成主线，每日可合并
@@ -180,7 +263,7 @@ PR 规则：至少一人 review，**涉及契约层的改动由 A 终审**。
 
 ---
 
-## 七、契约变更流程
+## 八、契约变更流程
 
 1. 提 issue 说明为什么现有契约不够用
 2. 在 `docs/contract.md` 上提 PR，写清改动点和影响范围

@@ -1,0 +1,118 @@
+schema: rule.v1
+# 内置检测规则定义
+# 维护者：A（框架）+ 各 checker 实现者
+# 注意：这里只写「检测逻辑」，不写等保条款映射（映射见 compliance.yaml）
+
+rules:
+  # ---------------------------------------------------------------- 日志类
+  - id: ssh_brute_force
+    name: SSH 暴力破解
+    enabled: true
+    level: high
+    checker: ssh_brute_force
+    params:
+      # 数据源指向 targets.log_sources 里的 name，不写死路径
+      source: auth
+      failed_attempts: 10      # 窗口内失败次数阈值
+      window_minutes: 5        # 统计窗口（分钟）
+      success_after_fail: true # 失败后出现成功登录 → 升级为 critical
+      ignore_users: []         # 例：["gitlab-runner"] 排除正常高频账号
+    description: 同一来源 IP 在窗口内出现大量登录失败，或失败后登录成功
+
+  - id: ssh_root_login
+    name: root 账号直接登录
+    enabled: true
+    level: medium
+    checker: log_pattern
+    params:
+      source: auth
+      pattern: 'Accepted \S+ for root from (?P<ip>\S+)'
+      group_by: ip
+    description: 出现 root 账号的远程登录成功记录
+
+  - id: sudo_failure
+    name: sudo 鉴权失败
+    enabled: true
+    level: low
+    checker: log_pattern
+    params:
+      source: auth
+      pattern: 'sudo:.*authentication failure.*user=(?P<user>\S+)'
+      threshold: 5
+      window_minutes: 10
+    description: 普通账号反复提权失败，可能是横向移动探测
+
+  # ---------------------------------------------------------------- 文件类
+  - id: suid_unexpected
+    name: 基线外 SUID/SGID 文件
+    enabled: true
+    level: high
+    checker: suid_scan
+    params:
+      roots: [/bin, /sbin, /usr/bin, /usr/sbin, /usr/local/bin, /tmp, /var/tmp]
+      baseline_file: null      # null = 用状态库里上次扫描结果作基线
+      ignore_paths: []         # 例：["/usr/bin/sudo"]
+    description: 出现基线之外的 SUID/SGID 程序，或 /tmp 下出现任何 SUID 文件
+
+  - id: file_integrity
+    name: 关键文件完整性变更
+    enabled: true
+    level: high
+    checker: hash_check
+    params:
+      # 巡检目标清单在 targets.baseline_paths，这里只定义判定策略
+      algorithm: sha256
+      report_added: true
+      report_deleted: true
+      report_modified: true
+      ignore_mtime: false      # 只比内容哈希，不比 mtime
+    description: 关键文件与基线哈希不一致，或出现非预期的新增/删除
+
+  - id: world_writable_sensitive
+    name: 敏感目录全局可写
+    enabled: true
+    level: high
+    checker: perm_scan
+    params:
+      paths: [/etc, /etc/ssh, /etc/cron.d, /etc/passwd, /etc/shadow, /root, /var/spool/cron]
+      max_mode: 0o755
+    description: 系统配置目录或凭据文件对所有用户可写
+
+  - id: uid_zero_account
+    name: 非 root 的 UID 0 账号
+    enabled: true
+    level: high
+    checker: passwd_audit
+    params:
+      allow: [root]
+      check_empty_password: true   # 顺带检查 /etc/shadow 空口令
+      check_nonlogin_shell: true   # 检查可登录的非 nologin 账号
+    description: 存在第二个 UID=0 账号，或发现空口令/可登录的系统账号
+
+  # ---------------------------------------------------------------- 配置类
+  - id: sshd_weak_config
+    name: SSH 危险配置
+    enabled: true
+    level: medium
+    checker: config_audit
+    params:
+      file: /etc/ssh/sshd_config
+      deny:
+        PermitRootLogin: ["yes"]
+        PermitEmptyPasswords: ["yes"]
+        PasswordAuthentication: []   # 空列表 = 只要求该键存在且为 no 才合规
+    description: sshd 允许 root 登录、空口令或明文密码认证
+
+  - id: cron_suspicious
+    name: 可疑定时任务
+    enabled: true
+    level: high
+    checker: cron_scan
+    params:
+      paths: [/etc/crontab, /etc/cron.d, /var/spool/cron]
+      patterns:
+        - 'curl\s+.*\|\s*(ba)?sh'    # 下载即执行
+        - 'wget\s+.*-O\s*-\s*\|'
+        - '/dev/tcp/'
+        - 'base64\s+-d'
+    description: 定时任务中出现反弹 shell、远程下载执行或编码载荷

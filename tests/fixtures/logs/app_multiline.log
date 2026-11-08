@@ -1,0 +1,12 @@
+2026-11-08T13:22:01.123+08:00 ERROR [http-nio-8080-exec-3] com.example.AuthFilter - Authentication failed for user msfadmin
+java.lang.RuntimeException: token expired
+	at com.example.AuthFilter.doFilter(AuthFilter.java:42)
+	at org.apache.catalina.core.ApplicationFilterChain.internalDoFilter(ApplicationFilterChain.java:231)
+	at org.apache.catalina.core.ApplicationFilterChain.doFilter(ApplicationFilterChain.java:166)
+Caused by: java.lang.IllegalStateException: session not found
+	at com.example.SessionStore.get(SessionStore.java:88)
+	... 27 more
+2026-11-08T13:22:02.456+08:00 INFO  [http-nio-8080-exec-4] com.example.App - health check ok
+2026-11-08T13:22:15.789+08:00 WARN  [http-nio-8080-exec-5] com.example.UploadServlet - uploaded file name: ../../../etc/cron.d/backdoor.sh
+2026-11-08T13:22:16.001+08:00 ERROR [http-nio-8080-exec-5] com.example.UploadServlet - path traversal attempt blocked
+2026-11-08T13:22:30.222+08:00 INFO  [http-nio-8080-exec-6] com.example.App - health check ok

@@ -1,5 +1,6 @@
-# 巡检配置示例 —— 第 2 周由 A 用 Pydantic 定义 schema
+# 巡检配置示例
 # 优先级：命令行 > 环境变量 > 本文件 > 内置默认值
+# 路径解析基准：本文件中所有相对路径，均相对「本文件所在目录」解析，与启动时 CWD 无关
 
 tool:
   version: 0.1.0
@@ -11,57 +12,81 @@ engine:
   incremental: true      # 增量巡检开关
 
 cache:
-  db_path: ./inspect.db  # SQLite WAL 状态库
+  db_path: ../var/inspect.db   # SQLite WAL 状态库
 
+# ---------------------------------------------------------------- 巡检目标
 targets:
   log_sources:
+    # name 是逻辑名，规则里通过 params.source 引用它，不直接写路径
     - name: auth
-      path: /var/log/auth.log
       format: syslog
+      # 按顺序取第一个存在的文件。不同发行版文件名不同，不需要改代码：
+      #   Debian / Ubuntu   → /var/log/auth.log
+      #   RHEL / CentOS / 麒麟 / 统信 → /var/log/secure
+      candidates:
+        - /var/log/auth.log
+        - /var/log/secure
+      # 全部不存在时的行为：记一条 data_source_missing（info），不中断本轮
+      # 该状态会写进报告的「数据源覆盖情况」，避免「0 告警」被误读为「很安全」
+
     - name: nginx_access
-      path: /var/log/nginx/access.log
       format: nginx
+      candidates:
+        - /var/log/nginx/access.log
+        - /var/log/httpd/access_log    # RHEL 系
+      optional: true                   # 站点未部署 nginx 时缺失属正常，不报缺失
+
+    - name: syslog
+      format: syslog
+      candidates:
+        - /var/log/syslog              # Debian 系
+        - /var/log/messages            # RHEL 系
+      optional: true
+
+  # 文件完整性基线覆盖范围
   baseline_paths:
     - /etc/passwd
     - /etc/shadow
+    - /etc/group
     - /etc/ssh/sshd_config
+    - /etc/crontab
+    - /etc/cron.d
     - /usr/bin
+    - /usr/sbin
+
+  # 已知合法变更，避免天天报
   whitelist:
-    - /usr/bin/updatedb   # 已知的合法变更，避免天天报
+    - /usr/bin/updatedb
+    - /var/lib/dpkg/status          # 包管理器每次操作都会改
 
+# ---------------------------------------------------------------- 规则
 rules:
-  - id: ssh_brute_force
-    enabled: true
-    level: high
-    threshold:
-      failed_attempts: 10   # 窗口内失败次数
-      window_minutes: 5
-    compliance:             # 等保 2.0 条款 ID，由 C 维护映射表
-      - "8.1.4.1"
-    description: 短时间大量 SSH 登录失败
+  # 规则定义文件清单。按声明顺序加载，同 id 的规则「后者覆盖前者」并记一条 warning。
+  # 路径相对本配置文件所在目录。
+  files:
+    - ../rules/builtin.yaml         # 检测规则（A / 各 checker 实现者维护）
+    - ../rules/compliance.yaml      # 等保映射与条款元数据（C 维护，独立文件避免冲突）
 
-  - id: suid_unexpected
-    enabled: true
-    level: high
-    compliance:
-      - "8.1.4.2"
-    description: 出现基线之外的 SUID 程序
+  # 主配置只放「开关」与「覆盖」，不放规则定义本身
+  enabled: []      # 空 = 启用 files 里所有 enabled: true 的规则
+  disabled: []     # 优先级高于 enabled，用于现场临时关闭某条规则
 
-  - id: file_integrity
-    enabled: true
-    level: medium
-    baseline: /etc/passwd
-    compliance:
-      - "8.1.4.3"
-    description: 关键文件哈希与基线不一致
+  # 覆盖 rules/*.yaml 里的 params 值。
+  # 只覆盖指定键，未提及的键沿用规则文件里的值。
+  overrides:
+    ssh_brute_force:
+      params:
+        failed_attempts: 5      # 现场更敏感
+        window_minutes: 10
 
+# ---------------------------------------------------------------- 告警
 alert:
   dedup_window_minutes: 60   # 同一指纹在此窗口内只发一次
   channels:
     - type: file
-      path: ./alerts/
+      path: ../var/alerts/
     - type: jsonl
-      path: ./alerts/alerts.jsonl
+      path: ../var/alerts/alerts.jsonl
     # - type: smtp
     #   host: mail.internal
     #   to: [soc@internal]
@@ -69,6 +94,8 @@ alert:
     #   host: 127.0.0.1
     #   port: 514
 
+# ---------------------------------------------------------------- 报告
 report:
-  output_dir: ./reports/
+  output_dir: ../var/reports/
   template: default
+  include_data_source_coverage: true   # 必须输出「哪些数据源没读到」

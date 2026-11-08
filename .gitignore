@@ -13,6 +13,7 @@ build/
 htmlcov/
 
 # 工具运行产物
+var/
 *.db
 *.db-wal
 *.db-shm
