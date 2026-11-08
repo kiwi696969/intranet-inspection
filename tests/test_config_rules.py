@@ -1,0 +1,308 @@
+"""规则加载：同 id 覆盖、overrides 合并、开关名单、等保映射注入。
+
+这一层的风险集中在"改了没生效"：
+- 两个规则文件写了同一个 id → 后者默默覆盖前者
+- overrides 里键名拼错 → 阈值没改，但没人知道
+- enabled/disabled 写了不存在的规则 → 名单看着生效了，其实没这条规则
+
+所以每个用例都断言"**既**得到正确结果，**又**留下一条能看见的提示"。
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from intranet_inspection.config.errors import ConfigError
+from intranet_inspection.config.rules import RuleSet, load_rules
+
+BUILTIN_TWO = """
+schema: rule.v1
+rules:
+  - id: ssh_brute_force
+    name: SSH 暴力破解
+    level: high
+    checker: ssh_brute_force
+    params:
+      source: auth
+      failed_attempts: 10
+      window_minutes: 5
+  - id: ssh_root_login
+    name: root 登录
+    level: medium
+    checker: log_pattern
+    params:
+      source: auth
+      pattern: 'Accepted .* for root'
+    enabled: false
+"""
+
+SECOND_FILE = """
+schema: rule.v1
+rules:
+  - id: ssh_brute_force
+    name: SSH 暴力破解（现场调优版）
+    level: high
+    checker: ssh_brute_force
+    params:
+      failed_attempts: 5
+"""
+
+COMPLIANCE = """
+schema: compliance.v1
+standard: GB/T 22239-2019
+level: 第三级
+clauses:
+  "8.1.4.1":
+    title: 身份鉴别
+  "8.1.4.3":
+    title: 安全审计
+  "8.1.4.9":
+    title: 数据备份恢复
+mapping:
+  ssh_brute_force:
+    clauses: ["8.1.4.1", "8.1.4.3"]
+    note: 登录失败处理 + 审计记录
+"""
+
+
+def _load(config_factory, files, **kwargs) -> RuleSet:
+    """在同一个临时目录里造若干规则文件并按序加载。"""
+    paths: list[str] = []
+    base = None
+    for name, text in files.items():
+        base = config_factory(text, name=name).parent
+        paths.append(name)
+    if base is None:
+        base = config_factory("", name="_base.yaml").parent
+    return load_rules(paths, base_dir=base, **kwargs)
+
+
+# ---------------------------------------------------------------- 基本加载
+def test_loads_rules_and_skips_disabled(config_factory):
+    rules = _load(config_factory, {"builtin.yaml": BUILTIN_TWO})
+    assert set(rules.rules) == {"ssh_brute_force", "ssh_root_login"}
+    assert [r.id for r in rules.active] == ["ssh_brute_force"]
+    assert rules.excluded["ssh_root_login"] == "规则文件里 enabled: false"
+
+
+def test_rule_keeps_source_file_and_line(config_factory):
+    rules = _load(config_factory, {"builtin.yaml": BUILTIN_TWO})
+    rule = rules.get("ssh_brute_force")
+    assert rule is not None
+    assert rule.source_file.endswith("builtin.yaml")
+    assert rule.source_line == 3
+
+
+# ---------------------------------------------------------------- 同 id 覆盖
+def test_same_id_later_wins_and_warns(config_factory):
+    """静默覆盖是最难查的一类：改了没生效，找不到原因。"""
+    rules = _load(
+        config_factory,
+        {"builtin.yaml": BUILTIN_TWO, "site.yaml": SECOND_FILE},
+    )
+    assert rules.get("ssh_brute_force").params["failed_attempts"] == 5
+    assert rules.get("ssh_brute_force").name == "SSH 暴力破解（现场调优版）"
+    assert any("重复" in w and "覆盖" in w for w in rules.warnings)
+
+
+# ---------------------------------------------------------------- overrides
+def test_overrides_merge_only_named_keys(config_factory):
+    base = config_factory(BUILTIN_TWO, name="builtin.yaml")
+    rules = load_rules(
+        ["builtin.yaml"],
+        base_dir=base.parent,
+        overrides={"ssh_brute_force": {"params": {"failed_attempts": 3}}},
+    )
+    params = rules.get("ssh_brute_force").params
+    assert params["failed_attempts"] == 3
+    assert params["window_minutes"] == 5     # 未提及的键必须沿用规则文件
+    assert params["source"] == "auth"
+
+
+def test_overrides_nested_dict_is_merged(config_factory):
+    text = """
+    schema: rule.v1
+    rules:
+      - id: sshd_weak_config
+        name: SSH 危险配置
+        level: medium
+        checker: config_audit
+        params:
+          deny:
+            PermitRootLogin: ["yes"]
+            PermitEmptyPasswords: ["yes"]
+    """
+    base = config_factory(text, name="builtin.yaml")
+    rules = load_rules(
+        ["builtin.yaml"],
+        base_dir=base.parent,
+        overrides={"sshd_weak_config": {"params": {"deny": {"PermitRootLogin": []}}}},
+    )
+    deny = rules.get("sshd_weak_config").params["deny"]
+    assert deny["PermitRootLogin"] == []
+    assert deny["PermitEmptyPasswords"] == ["yes"]
+
+
+def test_overrides_can_change_level(config_factory):
+    base = config_factory(BUILTIN_TWO, name="builtin.yaml")
+    rules = load_rules(
+        ["builtin.yaml"], base_dir=base.parent, overrides={"ssh_root_login": {"level": "high"}}
+    )
+    assert rules.get("ssh_root_login").level == "high"
+
+
+def test_overrides_unknown_key_is_error(config_factory):
+    base = config_factory(BUILTIN_TWO, name="builtin.yaml")
+    with pytest.raises(ConfigError) as exc:
+        load_rules(
+            ["builtin.yaml"],
+            base_dir=base.parent,
+            overrides={"ssh_brute_force": {"param": {"failed_attempts": 3}}},
+        )
+    assert "param" in exc.value.to_text()
+
+
+def test_overrides_unknown_rule_warns(config_factory):
+    base = config_factory(BUILTIN_TWO, name="builtin.yaml")
+    rules = load_rules(
+        ["builtin.yaml"],
+        base_dir=base.parent,
+        overrides={"ssh_bruteforce": {"params": {"failed_attempts": 3}}},
+    )
+    assert any("不存在" in w for w in rules.warnings)
+
+
+def test_overrides_new_param_key_warns(config_factory):
+    """新增键通常是拼写错误（failed_attempt 少了 s），必须提醒。"""
+    base = config_factory(BUILTIN_TWO, name="builtin.yaml")
+    rules = load_rules(
+        ["builtin.yaml"],
+        base_dir=base.parent,
+        overrides={"ssh_brute_force": {"params": {"failed_attempt": 3}}},
+    )
+    assert any("failed_attempt" in w and "拼写" in w for w in rules.warnings)
+
+
+# ---------------------------------------------------------------- 开关名单
+def test_disabled_beats_enabled(config_factory):
+    base = config_factory(BUILTIN_TWO, name="builtin.yaml")
+    rules = load_rules(
+        ["builtin.yaml"],
+        base_dir=base.parent,
+        enabled=["ssh_brute_force", "ssh_root_login"],
+        disabled=["ssh_brute_force"],
+    )
+    assert rules.excluded["ssh_brute_force"] == "主配置 rules.disabled"
+    assert rules.active == []
+    assert any("同时出现在" in w for w in rules.warnings)
+
+
+def test_enabled_list_limits_active_rules(config_factory):
+    base = config_factory(BUILTIN_TWO, name="builtin.yaml")
+    rules = load_rules(["builtin.yaml"], base_dir=base.parent, enabled=["ssh_root_login"])
+    # 名单外的不跑；名单内的仍受规则文件 enabled: false 约束
+    assert rules.excluded["ssh_brute_force"] == "不在主配置 rules.enabled 名单内"
+
+
+def test_unknown_id_in_switches_warns(config_factory):
+    base = config_factory(BUILTIN_TWO, name="builtin.yaml")
+    rules = load_rules(["builtin.yaml"], base_dir=base.parent, disabled=["nope_rule"])
+    assert any("nope_rule" in w for w in rules.warnings)
+
+
+# ---------------------------------------------------------------- 等保映射
+def test_compliance_schema_is_loaded_from_same_file_list(config_factory):
+    rules = _load(
+        config_factory, {"builtin.yaml": BUILTIN_TWO, "compliance.yaml": COMPLIANCE}
+    )
+    assert rules.clauses["8.1.4.1"]["title"] == "身份鉴别"
+    assert rules.compliance_for("ssh_brute_force") == ["8.1.4.1", "8.1.4.3"]
+    assert rules.get("ssh_brute_force").compliance == ("8.1.4.1", "8.1.4.3")
+
+
+def test_uncovered_clauses_are_reported(config_factory):
+    """答辩时要说清"本期没覆盖哪些条款"，这个清单就是依据。"""
+    rules = _load(
+        config_factory, {"builtin.yaml": BUILTIN_TWO, "compliance.yaml": COMPLIANCE}
+    )
+    assert rules.uncovered_clauses() == ["8.1.4.9"]
+
+
+def test_rule_without_mapping_has_empty_compliance(config_factory):
+    rules = _load(
+        config_factory, {"builtin.yaml": BUILTIN_TWO, "compliance.yaml": COMPLIANCE}
+    )
+    assert rules.compliance_for("ssh_root_login") == []
+
+
+# ---------------------------------------------------------------- 报错
+def test_unknown_schema_is_error(config_factory):
+    base = config_factory("schema: rule.v2\nrules: []\n", name="bad.yaml")
+    with pytest.raises(ConfigError) as exc:
+        load_rules(["bad.yaml"], base_dir=base.parent)
+    text = exc.value.to_text()
+    assert "rule.v2" in text
+    assert "rule.v1" in text
+
+
+def test_missing_rules_file_is_error(config_factory):
+    base = config_factory("", name="_base.yaml")
+    with pytest.raises(ConfigError) as exc:
+        load_rules(["nope.yaml"], base_dir=base.parent)
+    assert "不存在" in exc.value.to_text()
+
+
+def test_rule_unknown_key_is_error(config_factory):
+    base = config_factory(
+        """
+        schema: rule.v1
+        rules:
+          - id: r1
+            name: 规则
+            level: low
+            checker: demo
+            threshhold: 5
+        """,
+        name="bad.yaml",
+    )
+    with pytest.raises(ConfigError) as exc:
+        load_rules(["bad.yaml"], base_dir=base.parent)
+    assert "threshhold" in exc.value.to_text()
+
+
+def test_rule_bad_level_is_error(config_factory):
+    base = config_factory(
+        """
+        schema: rule.v1
+        rules:
+          - id: r1
+            name: 规则
+            level: critical
+            checker: demo
+        """,
+        name="bad.yaml",
+    )
+    with pytest.raises(ConfigError) as exc:
+        load_rules(["bad.yaml"], base_dir=base.parent)
+    assert "critical" in exc.value.to_text()
+
+
+def test_missing_rules_list_is_error(config_factory):
+    base = config_factory("schema: rule.v1\n", name="bad.yaml")
+    with pytest.raises(ConfigError) as exc:
+        load_rules(["bad.yaml"], base_dir=base.parent)
+    assert "rules 列表" in exc.value.to_text()
+
+
+def test_empty_rule_set_warns(config_factory):
+    rules = load_rules([], base_dir=config_factory("", name="_base.yaml").parent)
+    assert rules.rules == {}
+    assert any("不会产出任何告警" in w for w in rules.warnings)
+
+
+def test_statistics_shape(config_factory):
+    rules = _load(config_factory, {"builtin.yaml": BUILTIN_TWO})
+    stats = rules.statistics()
+    assert stats["total"] == 2
+    assert stats["active"] == 1
+    assert stats["excluded"] == 1

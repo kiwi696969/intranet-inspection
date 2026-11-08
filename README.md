@@ -3,7 +3,8 @@
 运行于内网的轻量级安全巡检工具，零外网依赖。对主机日志、文件完整性、配置合规做周期性巡检，
 输出**可解释告警（证据链）**与**等保 2.0 合规证据**，支持**快照回放**与**增量巡检**。
 
-> 当前状态：第 1 周 · 契约已冻结，需求分析与靶场手册就绪，代码仅目录骨架。
+> 当前状态：第 2 周（M2 收尾）· 契约 v1.1 已冻结，配置解析与校验层完成，
+> B 的日志读取 / 预处理 / 哈希校验已合入主干，332 个用例通过。巡检引擎（M4）未接入。
 
 ## 文档索引
 
@@ -12,6 +13,8 @@
 | [docs/contract.md](docs/contract.md) | 三条铁律、四个数据模型、Reader / Checker 协议 | **动手写代码前必读** |
 | [docs/requirements.md](docs/requirements.md) | 需求分析：FR-1~10、NFR-1~6、验收标准、需求追踪矩阵 | 确认自己负责哪几条需求 |
 | [docs/lab.md](docs/lab.md) | 靶场三节点搭建、24 项缺陷植入清单、检出率验证方法 | 需要真机验证时 |
+| [docs/event-fields.md](docs/event-fields.md) | `Event.fields` 键名契约（核心 5 键 + 7 可选） | 写解析器或 checker 时 |
+| [docs/log-sources.md](docs/log-sources.md) | 各发行版日志路径与格式调研表 | 部署到新系统时 |
 
 ## 团队与分工
 
@@ -41,13 +44,16 @@ intranet-inspection/
 │   ├── requirements.md          # 需求分析说明书 v1.0
 │   └── lab.md                   # 靶场搭建与验证手册（24 项缺陷）
 ├── config/
-│   └── example.yaml             # 配置示例
+│   └── example.yaml             # 主配置示例（目标、引擎、规则开关、告警、报告）
+├── rules/
+│   ├── builtin.yaml             # 检测规则定义（A 主，全员可加）
+│   └── compliance.yaml          # 等保映射（C 独占）
 ├── src/intranet_inspection/
 │   ├── models.py                # A · Event / Evidence / Finding / Snapshot
 │   ├── context.py               # A · Reader 协议与 Context
 │   ├── registry.py              # A · Checker 注册表
 │   ├── cli.py                   # A · Typer 入口
-│   ├── config/                  # A · 配置解析、schema 校验、热加载
+│   ├── config/                  # A · 配置解析（errors / yamlio / schema / rules / loader / reload）
 │   ├── engine/                  # A · 线程池调度、超时隔离、状态缓存
 │   ├── reader/                  # B · FileReader / SnapshotReader
 │   ├── preprocess/              # B · 清洗、归一化、字段抽取
@@ -55,10 +61,37 @@ intranet-inspection/
 │   ├── alert/                   # C · 多通道输出、分级、去重
 │   ├── compliance/              # C · 等保条款映射
 │   └── report/                  # C · Jinja2 模板、报告生成
-└── tests/                       # 全员 · conftest 提供 FakeReader
+└── tests/                       # 全员 · conftest 提供 FakeReader 与 config_factory
 ```
 
 包名用 `intranet_inspection` 而非 `inspect`：后者与 Python 标准库同名，会遮蔽 stdlib 导致三方库崩溃。CLI 命令仍是 `inspect`。
+
+## 配置怎么用
+
+规则文件路径写在主配置里，规则内容不写（契约 §5.1）；主配置只放目标、开关与覆盖值。
+
+```bash
+inspect config validate              # 校验：schema + format 白名单 + 规则 + 覆盖合并
+inspect config show                  # 打印生效配置（默认值/文件/环境变量/命令行合并后）
+inspect run                          # M2 阶段：校验 + 加载 + 摘要输出（引擎 M4 接入）
+```
+
+三条约定：
+
+1. **优先级**：命令行 `-s` > 环境变量 > 配置文件 > 内置默认值。环境变量名形如
+   `INSPECT_ENGINE__MAX_WORKERS=4`（双下划线分隔"节"与"键"），配置文件路径用 `INSPECT_CONFIG`。
+2. **相对路径基准是配置文件所在目录**，不是启动时的当前目录。
+3. **报错带位置**：`配置文件:行号 + 字段路径 + 期望值`，一次把所有问题报全。例如
+
+   ```
+   配置校验失败（2 处）
+     1) config/prod.yaml:26  targets.log_sources[0].format
+          未知日志格式 'syslog2'，可选 apache, app, auth, clf, ...
+          期望：合法取值
+   ```
+
+   写错 `format` 会解析出 0 条事件、报告显示"0 高危"，所以这一项用白名单卡死。
+
 
 ## 本地运行
 
@@ -68,8 +101,9 @@ source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -e ".[dev]"
 
 inspect --help
+inspect config validate          # 先确认配置能被正确理解
 inspect checkers
-pytest
+pytest -q
 ```
 
 离线环境请先在有网机器上 `pip download` 后拷贝 wheel，参考《部署文档》（第 8 周产出）。

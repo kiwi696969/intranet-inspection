@@ -20,7 +20,7 @@ def test_help_exits_zero():
 
 def test_help_lists_all_commands():
     r = runner.invoke(app, ["--help"])
-    for cmd in ["version", "checkers", "run", "report"]:
+    for cmd in ["version", "checkers", "run", "report", "config"]:
         assert cmd in r.stdout
 
 
@@ -55,10 +55,52 @@ def test_run_no_dry_run():
     assert "dry_run=False" in r.stdout
 
 
-def test_run_accepts_config_path():
-    r = runner.invoke(app, ["run", "-c", "/tmp/lab.yaml"])
+def test_run_accepts_config_path(config_factory):
+    path = config_factory("tool:\n  dry_run: true\n")
+    r = runner.invoke(app, ["run", "-c", str(path)])
     assert r.exit_code == 0
-    assert "/tmp/lab.yaml" in r.stdout
+    assert "dry_run=True" in r.stdout
+
+
+def test_run_fails_loudly_on_missing_config():
+    """配置读不到时不能"假装跑过了" —— 否则 0 告警会被读成系统很安全。"""
+    r = runner.invoke(app, ["run", "-c", "nope.yaml"])
+    assert r.exit_code == 1
+    assert "配置文件不存在" in r.stdout
+
+
+def test_run_set_overrides_config(config_factory):
+    """FR-4.3：命令行优先级高于配置文件。"""
+    path = config_factory("tool:\n  dry_run: true\n")
+    r = runner.invoke(app, ["run", "-c", str(path), "-s", "engine.max_workers=3"])
+    assert r.exit_code == 0
+    assert "engine.max_workers" in r.stdout
+
+
+def test_config_validate_ok():
+    r = runner.invoke(app, ["config", "validate"])
+    assert r.exit_code == 0
+    assert "配置校验通过" in r.stdout
+
+
+def test_config_validate_reports_line_number(config_factory):
+    path = config_factory("engine:\n  max_workers: 0\n")
+    r = runner.invoke(app, ["config", "validate", "-c", str(path)])
+    assert r.exit_code == 1
+    assert "max_workers" in r.stdout
+    assert ":2" in r.stdout
+
+
+def test_config_show_prints_effective_defaults():
+    r = runner.invoke(app, ["config", "show"])
+    assert r.exit_code == 0
+    assert "max_workers: 8" in r.stdout      # 文件里没写，默认值必须可见
+
+
+def test_config_help_lists_subcommands():
+    r = runner.invoke(app, ["config", "--help"])
+    assert r.exit_code == 0
+    assert "validate" in r.stdout and "show" in r.stdout
 
 
 def test_report_format_option():

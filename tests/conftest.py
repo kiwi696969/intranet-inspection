@@ -8,10 +8,15 @@ FakeReader 让所有模块无需触碰真实文件即可测试 —— 这是铁�
 from __future__ import annotations
 
 import fnmatch
+import textwrap
+from pathlib import Path
 
 import pytest
 
 from intranet_inspection.context import Context, FileStat
+
+#: 仓库根目录。测试里引用真实配置文件时用它，避免依赖 CWD。
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class FakeReader:
@@ -63,3 +68,20 @@ def make_reader():
 @pytest.fixture
 def ctx(make_reader):
     return Context(reader=make_reader({}), dry_run=True)
+
+
+@pytest.fixture
+def config_factory(tmp_path):
+    """在临时目录里造配置文件，返回其路径。
+
+    配置层的测试不能复用仓库里的 ``config/example.yaml``：一边断言"第 26 行"
+    一边让文件内容随开发变化，测试第二天就挂。这里每个用例自带一份最小配置。
+    """
+
+    def _make(text: str, *, name: str = "config.yaml", subdir: str = "") -> Path:
+        path = tmp_path / subdir / name if subdir else tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(textwrap.dedent(text).lstrip("\n"), encoding="utf-8")
+        return path
+
+    return _make
