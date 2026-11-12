@@ -37,6 +37,9 @@ rules:
     enabled: true
     level: low
     checker: log_pattern
+    # 样本里只有 3 次失败、阈值 5 → 标准样本上应为 0 条。
+    # 这条最容易「看起来跑通了」：分组条件缺失时阈值被短路，3 次也照报。
+    expect_hits: 0
     params:
       source: auth
       pattern: 'sudo:.*authentication failure.*user=(?P<user>\S+)'
@@ -112,7 +115,10 @@ rules:
     checker: perm_scan
     params:
       paths: [/etc, /etc/ssh, /etc/cron.d, /etc/passwd, /etc/shadow, /root, /var/spool/cron]
-      max_mode: 0o755
+      # 写成字符串而不是 0o755：YAML 1.1 不认 `0o` 前缀，`0o755` 会被解析成
+      # **字符串**（和位运算打交道时直接 TypeError），而 `0755` 在 YAML 1.2
+      # 下又是十进制 755。带引号是唯一在两种解析器下都等于八进制的写法。
+      max_mode: "0o755"
     description: 系统配置目录或凭据文件对所有用户可写
 
   - id: uid_zero_account
@@ -149,7 +155,7 @@ rules:
       paths: [/etc/crontab, /etc/cron.d, /var/spool/cron]
       patterns:
         - 'curl\s+.*\|\s*(ba)?sh'    # 下载即执行
-        - 'wget\s+.*-O\s*-\s*\|'
+        - 'wget\s+.*\|\s*(ba)?sh'    # 下载即执行（`.*` 后面不能再跟 `-O -`，否则 URL 会把匹配吃掉）
         - '/dev/tcp/'
         - 'base64\s+-d'
     description: 定时任务中出现反弹 shell、远程下载执行或编码载荷

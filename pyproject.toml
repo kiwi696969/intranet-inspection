@@ -10,15 +10,16 @@ dependencies = [
     "rich>=13.7",
     "pyyaml>=6.0",
     "pydantic>=2.5",
+    # 报告是 FR-7 的交付物，不是可选件：`report/generator.py` 顶层 import jinja2，
+    # 放进 optional-dependencies 会让 `pip install .` 之后 `inspect report` 直接崩，
+    # 而 `.[dev]` 装不到它 → CI 本地全绿、流水线全红。
+    "jinja2>=3.1",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=7.4",
     "pytest-cov>=4.1",
-]
-report = [
-    "jinja2>=3.1",
 ]
 
 [project.scripts]

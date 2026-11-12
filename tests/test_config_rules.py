@@ -346,3 +346,61 @@ def test_implemented_checker_does_not_warn(config_factory):
     """反例：已实现的 checker 不能误报，否则提示会被刷成噪音。"""
     rules = _load(config_factory, {"builtin.yaml": BUILTIN_TWO})
     assert not [w for w in rules.warnings if "尚未实现" in w]
+
+
+# ---------------------------------------------------------------- expect_hits
+EXPECT_HITS = """
+schema: rule.v1
+rules:
+  - id: sudo_failure
+    name: sudo 鉴权失败
+    level: low
+    checker: log_pattern
+    expect_hits: 0
+    params:
+      source: auth
+      threshold: 5
+  - id: ssh_brute_force
+    name: SSH 暴力破解
+    level: high
+    checker: ssh_brute_force
+    params: {}
+"""
+
+
+def test_expect_hits_is_loaded(config_factory):
+    """期望条数要能被读出来并序列化。
+
+    自检工具只能证明「checker 跑起来了」，证明不了「结论对」：
+    `sudo_failure` 阈值 5、样本里 3 次失败，错误的实现照样打印「命中 1 条」。
+    带上期望值，才有东西去卡这种"看起来跑通了"。
+    """
+    rules = _load(config_factory, {"builtin.yaml": EXPECT_HITS})
+    assert rules.get("sudo_failure").expect_hits == 0
+    assert rules.get("sudo_failure").to_dict()["expect_hits"] == 0
+
+
+def test_expect_hits_absent_means_no_assertion(config_factory):
+    """不填 = 不校验，不能默认成 0 —— 那等于替所有规则断言"应该没结果"。"""
+    rules = _load(config_factory, {"builtin.yaml": EXPECT_HITS})
+    assert rules.get("ssh_brute_force").expect_hits is None
+
+
+@pytest.mark.parametrize("bad", ["-1", "true", "1.5", "many"])
+def test_expect_hits_must_be_non_negative_int(config_factory, bad):
+    """`true` 会被 Python 当成 1，自检从此永远通过 —— 宁可不填也不猜。"""
+    base = config_factory(
+        f"""
+        schema: rule.v1
+        rules:
+          - id: r1
+            name: 规则
+            level: low
+            checker: demo
+            expect_hits: {bad}
+        """,
+        name="bad.yaml",
+    )
+    with pytest.raises(ConfigError) as exc:
+        load_rules(["bad.yaml"], base_dir=base.parent)
+    assert "expect_hits" in exc.value.to_text()
