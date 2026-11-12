@@ -74,26 +74,38 @@ def test_session_key_ignores_baseline_and_config():
 
 
 # ---------------------------------------------------------------- 状态库表
-def test_schema_version_is_two(store):
+def test_schema_version_is_three(store):
+    """v3 给 hash_progress 加了 inode（FR-9.1 第三项判据）。"""
     from intranet_inspection.engine.state import SCHEMA_VERSION
 
-    assert SCHEMA_VERSION == 2
-    assert store.stats()["schema_version"] == 2
+    assert SCHEMA_VERSION == 3
+    assert store.stats()["schema_version"] == 3
 
 
 def test_progress_save_is_idempotent(store):
     """同一个 path 反复写只留一条 —— 续检会把"上次算到一半又重算"的文件再报一次。"""
     store.hash_session_begin("s1", algorithm="sha256", roots=["/etc"], host="h")
-    store.hash_progress_save("s1", [("/etc/a", "old", 1, 1.0)])
-    store.hash_progress_save("s1", [("/etc/a", "new", 2, 2.0)])
+    store.hash_progress_save("s1", [("/etc/a", "old", 1, 1.0, 11)])
+    store.hash_progress_save("s1", [("/etc/a", "new", 2, 2.0, 22)])
     rows = store.hash_progress_load("s1")
-    assert rows == {"/etc/a": ("new", 2, 2.0)}
+    assert rows == {"/etc/a": ("new", 2, 2.0, 22)}
 
 
 def test_progress_load_returns_tuples(store):
     store.hash_session_begin("s1", algorithm="sha256", roots=["/etc"], host="h")
-    store.hash_progress_save("s1", [("/etc/b", "dig", 10, 3.5)])
-    assert store.hash_progress_load("s1")["/etc/b"] == ("dig", 10, 3.5)
+    store.hash_progress_save("s1", [("/etc/b", "dig", 10, 3.5, 777)])
+    assert store.hash_progress_load("s1")["/etc/b"] == ("dig", 10, 3.5, 777)
+
+
+def test_progress_save_accepts_old_four_tuple(store):
+    """四元组（不带 inode）照样能写：外部进度对象可能只实现旧形状。
+
+    inode 落 0 表示"未知"，复核时退化成只比 size+mtime —— 少一层校验，
+    但不能因为缺一个字段就整片不复用。
+    """
+    store.hash_session_begin("s1", algorithm="sha256", roots=["/etc"], host="h")
+    store.hash_progress_save("s1", [("/etc/c", "dig", 5, 1.0)])
+    assert store.hash_progress_load("s1")["/etc/c"] == ("dig", 5, 1.0, 0)
 
 
 def test_begin_keeps_progress_of_unfinished_session(store):
@@ -188,7 +200,7 @@ def test_same_path_put_twice_writes_once(store):
     ckpt.put("/a", "new", 2, 2.0)
     ckpt.flush()
     assert store.hash_progress_count("s") == 1
-    assert store.hash_progress_load("s")["/a"] == ("new", 2, 2.0)
+    assert store.hash_progress_load("s")["/a"] == ("new", 2, 2.0, 0)
     assert ckpt.done == 1
 
 
@@ -705,3 +717,338 @@ def test_state_show_hints_unfinished_checkpoint(cli_config, tmp_path):
     r = CliRunner().invoke(app, ["state", "show", "-c", str(cli_config)])
     assert r.exit_code == 0
     assert "未完成断点" in r.stdout
+
+
+# ---------------------------------------------------------------- inode 判据（FR-9.1）
+def test_get_keeps_three_fields_but_get_full_exposes_inode(store):
+    """`get` 是对外公布的形状，不能改；inode 走 `get_full`。
+
+    改 `get` 的解包字段数，别人按三个变量接的地方会直接崩 ——
+    加一个方法比改形状便宜得多。
+    """
+    ckpt = HashCheckpoint(store, session="s", algorithm="sha256", roots=["/etc"], batch_size=99)
+    ckpt.put("/a", "d", 1, 1.0, 4242)
+    assert ckpt.get("/a") == ("d", 1, 1.0)
+    assert ckpt.get_full("/a") == ("d", 1, 1.0, 4242)
+
+
+def test_reused_hash_is_discarded_if_inode_changed(tmp_path):
+    """`cp -p` 式覆盖：size 和 mtime 一模一样，只有 inode 变了。
+
+    size+mtime 两项判据下这种改动"看起来没动过"，续检会把旧 digest 交出去 ——
+    那是漏报。inode 是第三项判据，专门堵这个口子。
+    """
+    import hashlib
+
+    (tmp_path / "a.txt").write_text("alpha", encoding="utf-8")
+    reader = FileReader(root=tmp_path)
+    stat = reader.stat("a.txt")
+    store = StateStore(":memory:")
+    store.hash_session_begin("s", algorithm="sha256", roots=["a.txt"], host="h")
+    store.hash_progress_save(
+        "s", [("a.txt", "deadbeef", stat.size, stat.mtime, int(stat.inode) + 1)]
+    )
+    ckpt = HashCheckpoint(store, session="s", algorithm="sha256", roots=["a.txt"])
+
+    built = baseline_mod.build_baseline(reader, ["a.txt"], progress=ckpt)
+    store.close()
+
+    assert built.entries["a.txt"].digest == hashlib.sha256(b"alpha").hexdigest()
+    assert ckpt.reused_hashes == 1  # 命中过
+    assert ckpt.new_hashes == 1  # 但被 inode 判据否掉，重算了
+
+
+def test_reused_hash_survives_when_inode_unknown(tmp_path):
+    """旧库迁上来的行 inode=0 → 退回两项判据，照常复用。
+
+    拿不准一项就不比那一项。反过来（缺 inode 就整片不复用）等于让升级
+    后的第一次巡检白算几万个哈希，用户会以为断点坏了。
+    """
+    (tmp_path / "a.txt").write_text("alpha", encoding="utf-8")
+    reader = FileReader(root=tmp_path)
+    stat = reader.stat("a.txt")
+    store = StateStore(":memory:")
+    store.hash_session_begin("s", algorithm="sha256", roots=["a.txt"], host="h")
+    store.hash_progress_save("s", [("a.txt", "deadbeef", stat.size, stat.mtime)])
+    ckpt = HashCheckpoint(store, session="s", algorithm="sha256", roots=["a.txt"])
+
+    built = baseline_mod.build_baseline(reader, ["a.txt"], progress=ckpt)
+    store.close()
+
+    assert built.entries["a.txt"].digest == "deadbeef"
+    assert ckpt.new_hashes == 0
+
+
+def test_legacy_progress_object_with_three_field_get_still_works(tmp_path):
+    """只实现 get/put（三元组、四参数）的外部进度对象不能被新判据打断。
+
+    `progress` 是鸭子类型接口，B 那边可能自己实现一份；这里用一个严格按
+    最早公布的形状写的替身，确认它照样能命中且不会 TypeError。
+    """
+
+    class LegacyProgress:
+        def __init__(self, row):
+            self.row = row
+
+        def get(self, path):
+            return self.row
+
+        def put(self, path, digest, size=0, mtime=0.0):  # 没有 inode 参数
+            raise AssertionError("命中时不应该走到 put")
+
+    (tmp_path / "a.txt").write_text("alpha", encoding="utf-8")
+    reader = FileReader(root=tmp_path)
+    stat = reader.stat("a.txt")
+    legacy = LegacyProgress(("deadbeef", stat.size, stat.mtime))
+
+    built = baseline_mod.build_baseline(reader, ["a.txt"], progress=legacy)
+    assert built.entries["a.txt"].digest == "deadbeef"
+
+
+# ---------------------------------------------------------------- inode 判据（FR-9.1）
+def test_get_keeps_three_fields_but_get_full_exposes_inode(store):
+    """`get` 是对外公布的形状，不能改；inode 走 `get_full`。
+
+    改 `get` 的解包字段数，别人按三个变量接的地方会直接崩 ——
+    加一个方法比改形状便宜得多。
+    """
+    ckpt = HashCheckpoint(store, session="s", algorithm="sha256", roots=["/etc"], batch_size=99)
+    ckpt.put("/a", "d", 1, 1.0, 4242)
+    assert ckpt.get("/a") == ("d", 1, 1.0)
+    assert ckpt.get_full("/a") == ("d", 1, 1.0, 4242)
+
+
+def test_reused_hash_is_discarded_if_inode_changed(tmp_path):
+    """`cp -p` 式覆盖：size 和 mtime 一模一样，只有 inode 变了。
+
+    size+mtime 两项判据下这种改动"看起来没动过"，续检会把旧 digest 交出去 ——
+    那是漏报。inode 是第三项判据，专门堵这个口子。
+    """
+    import hashlib
+
+    (tmp_path / "a.txt").write_text("alpha", encoding="utf-8")
+    reader = FileReader(root=tmp_path)
+    stat = reader.stat("a.txt")
+    store = StateStore(":memory:")
+    store.hash_session_begin("s", algorithm="sha256", roots=["a.txt"], host="h")
+    store.hash_progress_save(
+        "s", [("a.txt", "deadbeef", stat.size, stat.mtime, int(stat.inode) + 1)]
+    )
+    ckpt = HashCheckpoint(store, session="s", algorithm="sha256", roots=["a.txt"])
+
+    built = baseline_mod.build_baseline(reader, ["a.txt"], progress=ckpt)
+    store.close()
+
+    assert built.entries["a.txt"].digest == hashlib.sha256(b"alpha").hexdigest()
+    assert ckpt.reused_hashes == 1  # 命中过
+    assert ckpt.new_hashes == 1  # 但被 inode 判据否掉，重算了
+
+
+def test_reused_hash_survives_when_inode_unknown(tmp_path):
+    """旧库迁上来的行 inode=0 → 退回两项判据，照常复用。
+
+    拿不准一项就不比那一项。反过来（缺 inode 就整片不复用）等于让升级
+    后的第一次巡检白算几万个哈希，用户会以为断点坏了。
+    """
+    (tmp_path / "a.txt").write_text("alpha", encoding="utf-8")
+    reader = FileReader(root=tmp_path)
+    stat = reader.stat("a.txt")
+    store = StateStore(":memory:")
+    store.hash_session_begin("s", algorithm="sha256", roots=["a.txt"], host="h")
+    store.hash_progress_save("s", [("a.txt", "deadbeef", stat.size, stat.mtime)])
+    ckpt = HashCheckpoint(store, session="s", algorithm="sha256", roots=["a.txt"])
+
+    built = baseline_mod.build_baseline(reader, ["a.txt"], progress=ckpt)
+    store.close()
+
+    assert built.entries["a.txt"].digest == "deadbeef"
+    assert ckpt.new_hashes == 0
+
+
+def test_legacy_progress_object_with_three_field_get_still_works(tmp_path):
+    """只实现 get/put（三元组、四参数）的外部进度对象不能被新判据打断。
+
+    `progress` 是鸭子类型接口，B 那边可能自己实现一份；这里用一个严格按
+    最早公布的形状写的替身，确认它照样能命中且不会 TypeError。
+    """
+
+    class LegacyProgress:
+        def __init__(self, row):
+            self.row = row
+
+        def get(self, path):
+            return self.row
+
+        def put(self, path, digest, size=0, mtime=0.0):  # 没有 inode 参数
+            raise AssertionError("命中时不应该走到 put")
+
+    (tmp_path / "a.txt").write_text("alpha", encoding="utf-8")
+    reader = FileReader(root=tmp_path)
+    stat = reader.stat("a.txt")
+    legacy = LegacyProgress(("deadbeef", stat.size, stat.mtime))
+
+    built = baseline_mod.build_baseline(reader, ["a.txt"], progress=legacy)
+    assert built.entries["a.txt"].digest == "deadbeef"
+
+
+# ---------------------------------------------------------------- prune 接 CLI
+def _finished_session(store, name: str, *, days_ago: int) -> None:
+    """造一个"已完成 days_ago 天"的会话。"""
+    from datetime import datetime, timedelta, timezone
+
+    store.hash_session_begin(name, algorithm="sha256", roots=["/etc"], host="h")
+    store.hash_progress_save(name, [("/etc/a", "d", 1, 1.0)])
+    store.hash_session_update(name, done=1, total=1, finished=True)
+    stamp = (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat()
+    with store._tx() as conn:  # noqa: SLF001 - 只为把 finished_at 挪到过去
+        conn.execute("UPDATE hash_session SET finished_at = ? WHERE session = ?", (stamp, name))
+
+
+def test_prune_dry_run_counts_without_deleting(store):
+    """预览必须不删 —— 定时任务上线前靠它确认数字。"""
+    _finished_session(store, "old", days_ago=30)
+    assert prune_sessions(store, keep_days=7, dry_run=True) == 1
+    assert [row["session"] for row in store.hash_sessions()] == ["old"]
+
+
+def test_state_prune_cli_removes_only_finished(cli_config, tmp_path):
+    """未完成的断点不能被 prune 删掉 —— 那是下次要接着算的东西。"""
+    from typer.testing import CliRunner
+
+    from intranet_inspection.cli import app
+
+    disk = StateStore(str(tmp_path / "cli.db"))
+    _finished_session(disk, "done-old", days_ago=30)
+    disk.hash_session_begin("pending", algorithm="sha256", roots=["/etc"], host="h")
+    disk.close()
+
+    r = CliRunner().invoke(app, ["state", "prune", "--days", "7", "-c", str(cli_config)])
+    assert r.exit_code == 0
+    assert "已清理 1 个" in r.stdout
+
+    check = StateStore(str(tmp_path / "cli.db"))
+    assert [row["session"] for row in check.hash_sessions()] == ["pending"]
+    check.close()
+
+
+def test_state_prune_cli_dry_run(cli_config, tmp_path):
+    from typer.testing import CliRunner
+
+    from intranet_inspection.cli import app
+
+    disk = StateStore(str(tmp_path / "cli.db"))
+    _finished_session(disk, "done-old", days_ago=30)
+    disk.close()
+
+    r = CliRunner().invoke(
+        app, ["state", "prune", "--days", "7", "--dry-run", "-c", str(cli_config)]
+    )
+    assert r.exit_code == 0
+    assert "预览" in r.stdout
+
+    check = StateStore(str(tmp_path / "cli.db"))
+    assert len(check.hash_sessions()) == 1
+    check.close()
+
+
+# ---------------------------------------------------------------- prune 接 CLI
+def _finished_session(store, name: str, *, days_ago: int) -> None:
+    """造一个"已完成 days_ago 天"的会话。"""
+    from datetime import datetime, timedelta, timezone
+
+    store.hash_session_begin(name, algorithm="sha256", roots=["/etc"], host="h")
+    store.hash_progress_save(name, [("/etc/a", "d", 1, 1.0)])
+    store.hash_session_update(name, done=1, total=1, finished=True)
+    stamp = (datetime.now(timezone.utc) - timedelta(days=days_ago)).isoformat()
+    with store._tx() as conn:  # noqa: SLF001 - 只为把 finished_at 挪到过去
+        conn.execute("UPDATE hash_session SET finished_at = ? WHERE session = ?", (stamp, name))
+
+
+def test_prune_dry_run_counts_without_deleting(store):
+    """预览必须不删 —— 定时任务上线前靠它确认数字。"""
+    _finished_session(store, "old", days_ago=30)
+    assert prune_sessions(store, keep_days=7, dry_run=True) == 1
+    assert [row["session"] for row in store.hash_sessions()] == ["old"]
+
+
+def test_state_prune_cli_removes_only_finished(cli_config, tmp_path):
+    """未完成的断点不能被 prune 删掉 —— 那是下次要接着算的东西。"""
+    from typer.testing import CliRunner
+
+    from intranet_inspection.cli import app
+
+    disk = StateStore(str(tmp_path / "cli.db"))
+    _finished_session(disk, "done-old", days_ago=30)
+    disk.hash_session_begin("pending", algorithm="sha256", roots=["/etc"], host="h")
+    disk.close()
+
+    r = CliRunner().invoke(app, ["state", "prune", "--days", "7", "-c", str(cli_config)])
+    assert r.exit_code == 0
+    assert "已清理 1 个" in r.stdout
+
+    check = StateStore(str(tmp_path / "cli.db"))
+    assert [row["session"] for row in check.hash_sessions()] == ["pending"]
+    check.close()
+
+
+def test_state_prune_cli_dry_run(cli_config, tmp_path):
+    from typer.testing import CliRunner
+
+    from intranet_inspection.cli import app
+
+    disk = StateStore(str(tmp_path / "cli.db"))
+    _finished_session(disk, "done-old", days_ago=30)
+    disk.close()
+
+    r = CliRunner().invoke(
+        app, ["state", "prune", "--days", "7", "--dry-run", "-c", str(cli_config)]
+    )
+    assert r.exit_code == 0
+    assert "预览" in r.stdout
+
+    check = StateStore(str(tmp_path / "cli.db"))
+    assert len(check.hash_sessions()) == 1
+    check.close()
+
+
+# ---------------------------------------------------------------- 并发写（FR-9.2）
+def test_two_connections_write_progress_concurrently(tmp_path):
+    """两个进程（这里是两个连接）同时写进度不能丢、不能报错。
+
+    FR-9.2 要求"支持并发安全写入"。守护进程与手工巡检同时跑时，
+    靠的是 WAL + busy_timeout + 单写事务；这条用例把它钉住 ——
+    改回 ``isolation_level=None`` 或去掉 busy_timeout 会立刻红。
+    """
+    import threading
+
+    db = str(tmp_path / "shared.db")
+    writer_a = StateStore(db)
+    writer_b = StateStore(db)
+    writer_a.hash_session_begin("s", algorithm="sha256", roots=["/etc"], host="h")
+    writer_b.hash_session_begin("s", algorithm="sha256", roots=["/etc"], host="h")
+
+    errors: list[BaseException] = []
+
+    def pump(store, prefix):
+        try:
+            for round_no in range(4):
+                store.hash_progress_save(
+                    "s",
+                    [(f"{prefix}-{round_no}-{i}", "d", i, float(i), i) for i in range(25)],
+                )
+        except BaseException as exc:  # noqa: BLE001 - 线程里必须把异常带出来
+            errors.append(exc)
+
+    threads = [
+        threading.Thread(target=pump, args=(writer_a, "a")),
+        threading.Thread(target=pump, args=(writer_b, "b")),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert errors == []
+    assert writer_a.hash_progress_count("s") == 200
+    writer_a.close()
+    writer_b.close()
