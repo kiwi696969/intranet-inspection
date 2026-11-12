@@ -10,12 +10,16 @@ engine:
   max_workers: 8         # 并发上限，别把生产机 IO 打满
   task_timeout: 60       # 单个检查项超时（秒），防止卡死拖垮整轮
   incremental: true      # 增量巡检开关
+  resume: true           # 断点续检：大范围哈希校验中断后从断点继续
 
 cache:
   db_path: ../var/inspect.db   # SQLite WAL 状态库
 
 # ---------------------------------------------------------------- 巡检目标
 targets:
+  # 被巡检主机标识，只做默认 host 与断点会话键，不参与日志解析
+  # 日志里的主机名以行内值为准；多目标归集到同一状态库时必须填，否则断点会串台
+  host: localhost
   log_sources:
     # name 是逻辑名，规则里通过 params.source 引用它，不直接写路径
     - name: auth

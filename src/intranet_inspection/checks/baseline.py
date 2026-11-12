@@ -144,6 +144,27 @@ def hash_file(reader: FileReader, path: str, *, algorithm: str = "sha256") -> Ba
     return BaselineEntry(path=path, digest=digest, size=size, mtime=mtime)
 
 
+#: mtime 比较容差（秒）。REAL 存 double 往返无损，但不同文件系统的时间戳精度
+#: 不同，留一点余量，否则断点会永远命中不了。
+_MTIME_TOLERANCE = 1e-6
+
+
+def _unchanged_since(reader: FileReader, path: str, size: int, mtime: float) -> bool:
+    """断点命中的安全校验：文件可能在"上次中断"和"这次续检"之间被改过。
+
+    不复用旧 digest 的代价是多算一次哈希；复用错 digest 的代价是**漏报**——
+    攻击者只要在巡检中断的窗口里改文件，就能让续检报"与基线一致"。
+    所以 size 或 mtime 任何一项对不上，一律重算。
+    """
+    try:
+        stat = reader.stat(path)
+    except (ReaderError, OSError):
+        return False
+    if stat.size != size:
+        return False
+    return abs(float(stat.mtime) - float(mtime)) <= _MTIME_TOLERANCE
+
+
 def collect_paths(
     reader: FileReader,
     roots: Iterable[str],
@@ -180,16 +201,47 @@ def build_baseline(
     *,
     algorithm: str = "sha256",
     whitelist: Sequence[str] = (),
+    progress: object | None = None,
 ) -> Baseline:
-    """采集基线。读不到的单个文件跳过并计数，不让一个权限问题毁掉整份基线。"""
+    """采集基线。读不到的单个文件跳过并计数，不让一个权限问题毁掉整份基线。
+
+    ``progress`` 是 FR-9.3 断点续检的接入点（A 提供、引擎注入）。只要求两个方法：
+
+    - ``get(path) -> (digest, size, mtime) | None``：命中则直接复用，不再读文件；
+    - ``put(path, digest, size, mtime)``：算完一个文件回报一次。
+
+    默认 ``None`` 时行为与之前完全一致，B 的独立使用方式不受影响。
+    """
     baseline = Baseline(algorithm=algorithm)
     missing: list[str] = []
-    for path in collect_paths(reader, roots, whitelist=whitelist, on_missing="skip", missing_out=missing):
+    paths = collect_paths(reader, roots, whitelist=whitelist, on_missing="skip", missing_out=missing)
+
+    set_total = getattr(progress, "set_total", None)
+    if callable(set_total):
+        set_total(len(paths))
+
+    for path in paths:
+        cached = None
+        if progress is not None:
+            getter = getattr(progress, "get", None)
+            cached = getter(path) if callable(getter) else None
+        if cached is not None:
+            digest, size, mtime = cached
+            if _unchanged_since(reader, path, size, mtime):
+                baseline.entries[path] = BaselineEntry(
+                    path=path, digest=digest, size=size, mtime=mtime
+                )
+                continue
+            # 文件在中断期间变过：旧 digest 不能再用，落到下面重算
         try:
             entry = hash_file(reader, path, algorithm=algorithm)
         except (ReaderError, OSError):
             continue
         baseline.entries[path] = entry
+        if progress is not None:
+            putter = getattr(progress, "put", None)
+            if callable(putter):
+                putter(path, entry.digest, entry.size, entry.mtime)
     baseline.missing_roots = missing
     return baseline
 
@@ -200,15 +252,43 @@ def diff_baseline(
     roots: Iterable[str] | None = None,
     *,
     whitelist: Sequence[str] = (),
+    progress: object | None = None,
 ) -> DiffResult:
-    """当前状态 vs 基线，给出三态差异。白名单在这里生效。"""
+    """当前状态 vs 基线，给出三态差异。白名单在这里生效。
+
+    ``progress`` 语义同 :func:`build_baseline`：命中进度直接复用 digest，
+    但**差异判定仍然每次重算** —— 基线可能在中途被 accept 更新过。
+    """
     roots = list(roots) if roots is not None else list(baseline.entries)
     current: dict[str, BaselineEntry] = {}
-    for path in collect_paths(reader, roots, on_missing="skip"):
+    paths = collect_paths(reader, roots, on_missing="skip")
+
+    set_total = getattr(progress, "set_total", None)
+    if callable(set_total):
+        set_total(len(paths))
+
+    for path in paths:
+        cached = None
+        if progress is not None:
+            getter = getattr(progress, "get", None)
+            cached = getter(path) if callable(getter) else None
+        if cached is not None:
+            digest, size, mtime = cached
+            if _unchanged_since(reader, path, size, mtime):
+                current[path] = BaselineEntry(
+                    path=path, digest=digest, size=size, mtime=mtime
+                )
+                continue
+            # 文件在中断期间变过：旧 digest 不能再用，落到下面重算
         try:
-            current[path] = hash_file(reader, path, algorithm=baseline.algorithm)
+            entry = hash_file(reader, path, algorithm=baseline.algorithm)
         except (ReaderError, OSError):
             continue
+        current[path] = entry
+        if progress is not None:
+            putter = getattr(progress, "put", None)
+            if callable(putter):
+                putter(path, entry.digest, entry.size, entry.mtime)
 
     result = DiffResult()
     for path, entry in current.items():

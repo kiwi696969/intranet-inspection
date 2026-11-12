@@ -26,7 +26,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -35,7 +35,7 @@ from typing import Any
 from ..models import Evidence, Finding, Severity
 from .errors import EngineError
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 #: 冷静期判定结果。写进告警记录，事后能解释"为什么这条没发"
 EMIT_NEW = "new"
@@ -83,6 +83,31 @@ CREATE TABLE IF NOT EXISTS run (
     suppressed    INTEGER NOT NULL DEFAULT 0,
     failed        INTEGER NOT NULL DEFAULT 0,
     summary_json  TEXT
+);
+
+-- FR-9.3 断点续检：一次大范围哈希校验 = 一个 session，逐个文件记录进度。
+-- 会话键只覆盖 roots / 算法 / 目标主机：这三者决定"算的是哪些文件、用什么算"。
+-- 基线或白名单变化**不进**会话键 —— 它们只影响比对阶段，不影响哈希本身，
+-- 把已算好的 digest 因为一次 accept 就全部作废，纯属浪费。
+CREATE TABLE IF NOT EXISTS hash_session (
+    session     TEXT PRIMARY KEY,
+    algorithm   TEXT NOT NULL,
+    host        TEXT NOT NULL DEFAULT '',
+    roots_json  TEXT NOT NULL DEFAULT '[]',
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    finished_at TEXT,
+    total       INTEGER NOT NULL DEFAULT 0,
+    done        INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS hash_progress (
+    session TEXT NOT NULL,
+    path    TEXT NOT NULL,
+    digest  TEXT NOT NULL,
+    size    INTEGER NOT NULL DEFAULT 0,
+    mtime   REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (session, path)
 );
 """
 
@@ -167,11 +192,36 @@ class StateStore:
             self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.execute(f"PRAGMA busy_timeout={int(busy_timeout * 1000)}")
             self._conn.executescript(_SCHEMA)
+            self._record_schema_version()
+            self._conn.commit()
+
+    def _record_schema_version(self) -> None:
+        """记录 schema 版本。
+
+        建表一律用 ``CREATE TABLE IF NOT EXISTS``，所以 v1→v2 这种"只加表"的
+        升级不需要迁移脚本，改个版本号就够。
+
+        库比程序新（降级运行）时保留原版本号不动：程序不认识新表，但不该把
+        版本号改小，否则下次升级找不到该走的迁移。
+        """
+        row = self._conn.execute(
+            "SELECT value FROM meta WHERE key = 'schema_version'"
+        ).fetchone()
+        if row is None:
             self._conn.execute(
-                "INSERT OR IGNORE INTO meta(key, value) VALUES('schema_version', ?)",
+                "INSERT INTO meta(key, value) VALUES('schema_version', ?)",
                 (str(SCHEMA_VERSION),),
             )
-            self._conn.commit()
+            return
+        try:
+            current = int(row["value"])
+        except (TypeError, ValueError):
+            current = 0
+        if current < SCHEMA_VERSION:
+            self._conn.execute(
+                "UPDATE meta SET value = ? WHERE key = 'schema_version'",
+                (str(SCHEMA_VERSION),),
+            )
 
     # ---------------------------------------------------------------- 基础设施
     @contextmanager
@@ -357,6 +407,145 @@ class StateStore:
         with self._tx() as conn:
             return int(conn.execute("SELECT COUNT(*) FROM run").fetchone()[0])
 
+    # ---------------------------------------------------------------- 断点续检
+    def hash_session_begin(
+        self,
+        session: str,
+        *,
+        algorithm: str,
+        roots: Sequence[str],
+        host: str = "localhost",
+        total: int = 0,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """建立或续用一次哈希校验会话。
+
+        已存在的会话**保留** ``created_at`` 与 ``done``，只刷新 ``updated_at`` ——
+        "续检"和"新开"的区别就在这里，不能被一次 INSERT 抹平。
+        """
+        stamp = _iso((now or _utcnow()).astimezone(timezone.utc))
+        with self._tx() as conn:
+            old = conn.execute(
+                "SELECT finished_at FROM hash_session WHERE session = ?", (session,)
+            ).fetchone()
+            # 上一轮**已完成**的任务重新开跑：旧明细必须作废。
+            # 留着它会让本轮所有文件都"命中缓存"，一个哈希都不算 ——
+            # 看起来很快，实际把缓存当成了结果。
+            restarted = old is not None and old["finished_at"] is not None
+            if restarted:
+                conn.execute("DELETE FROM hash_progress WHERE session = ?", (session,))
+
+            conn.execute(
+                "INSERT INTO hash_session(session, algorithm, host, roots_json,"
+                " created_at, updated_at, finished_at, total, done)"
+                " VALUES(?,?,?,?,?,?,NULL,?,0)"
+                " ON CONFLICT(session) DO UPDATE SET updated_at = excluded.updated_at,"
+                " finished_at = NULL, total = COALESCE(NULLIF(excluded.total, 0), total)",
+                (
+                    session,
+                    algorithm,
+                    host,
+                    json.dumps(list(roots), ensure_ascii=False),
+                    stamp,
+                    stamp,
+                    total,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM hash_session WHERE session = ?", (session,)
+            ).fetchone()
+        data = dict(row)
+        data["_restarted"] = restarted
+        return data
+
+    def hash_session_load(self, session: str) -> dict[str, Any] | None:
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT * FROM hash_session WHERE session = ?", (session,)
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def hash_session_update(
+        self,
+        session: str,
+        *,
+        done: int | None = None,
+        total: int | None = None,
+        finished: bool = False,
+        now: datetime | None = None,
+    ) -> None:
+        stamp = _iso((now or _utcnow()).astimezone(timezone.utc))
+        sets = ["updated_at = ?"]
+        args: list[Any] = [stamp]
+        if done is not None:
+            sets.append("done = ?")
+            args.append(int(done))
+        if total is not None:
+            sets.append("total = ?")
+            args.append(int(total))
+        if finished:
+            sets.append("finished_at = ?")
+            args.append(stamp)
+        args.append(session)
+        with self._tx() as conn:
+            conn.execute(f"UPDATE hash_session SET {', '.join(sets)} WHERE session = ?", args)
+
+    def hash_progress_load(self, session: str) -> dict[str, tuple[str, int, float]]:
+        """一次全取某个会话已完成文件的 ``path -> (digest, size, mtime)``。
+
+        逐条查库在五万文件量级会慢一个数量级；整表载入约 10 MB，在 NFR-1.4 的
+        300 MB 预算内。真到了百万文件量级再换分页，现在没必要提前复杂化。
+        """
+        with self._tx() as conn:
+            rows = conn.execute(
+                "SELECT path, digest, size, mtime FROM hash_progress WHERE session = ?",
+                (session,),
+            ).fetchall()
+        return {row["path"]: (row["digest"], int(row["size"]), float(row["mtime"])) for row in rows}
+
+    def hash_progress_save(self, session: str, rows: Iterable[tuple[str, str, int, float]]) -> int:
+        """批量写入进度，返回写入条数。空批次直接返回，不产生空事务。"""
+        payload = [(session, path, digest, int(size), float(mtime)) for path, digest, size, mtime in rows]
+        if not payload:
+            return 0
+        with self._tx() as conn:
+            conn.executemany(
+                "INSERT INTO hash_progress(session, path, digest, size, mtime)"
+                " VALUES(?,?,?,?,?) ON CONFLICT(session, path) DO UPDATE SET"
+                " digest = excluded.digest, size = excluded.size, mtime = excluded.mtime",
+                payload,
+            )
+        return len(payload)
+
+    def hash_progress_count(self, session: str) -> int:
+        with self._tx() as conn:
+            return int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM hash_progress WHERE session = ?", (session,)
+                ).fetchone()[0]
+            )
+
+    def hash_progress_clear(self, session: str) -> int:
+        with self._tx() as conn:
+            cur = conn.execute("DELETE FROM hash_progress WHERE session = ?", (session,))
+            return cur.rowcount
+
+    def hash_session_delete(self, session: str) -> bool:
+        """删掉一个会话及其进度。只用于清理已完成且过期的记录。"""
+        with self._tx() as conn:
+            conn.execute("DELETE FROM hash_progress WHERE session = ?", (session,))
+            cur = conn.execute("DELETE FROM hash_session WHERE session = ?", (session,))
+            return cur.rowcount > 0
+
+    def hash_sessions(self, *, unfinished_only: bool = False) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM hash_session"
+        if unfinished_only:
+            sql += " WHERE finished_at IS NULL AND done < CASE WHEN total > 0 THEN total ELSE done + 1 END"
+        sql += " ORDER BY updated_at DESC"
+        with self._tx() as conn:
+            rows = conn.execute(sql).fetchall()
+        return [dict(row) for row in rows]
+
     # ---------------------------------------------------------------- 运维
     def stats(self) -> dict[str, Any]:
         return {
@@ -365,6 +554,8 @@ class StateStore:
             "fingerprints": self.seen_count(),
             "sources": self.source_count(),
             "runs": self.run_count(),
+            "hash_sessions": len(self.hash_sessions()),
+            "unfinished_hash_sessions": len(self.hash_sessions(unfinished_only=True)),
         }
 
     def reset(self) -> None:
@@ -377,6 +568,10 @@ class StateStore:
             conn.execute("DELETE FROM finding_seen")
             conn.execute("DELETE FROM source_state")
             conn.execute("DELETE FROM run")
+            # 断点也属"记忆"：不清的话，reset 之后下一轮会接着旧进度续算，
+            # 运维会以为"重置了却没重算"
+            conn.execute("DELETE FROM hash_progress")
+            conn.execute("DELETE FROM hash_session")
 
 
 def _safe_severity(value: Any) -> Severity:

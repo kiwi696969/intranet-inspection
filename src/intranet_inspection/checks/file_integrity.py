@@ -41,13 +41,48 @@ class FileIntegrity:
     # ------------------------------------------------------------------ 入口
 
     def run(self, ctx) -> list[Finding]:
-        baseline = self._baseline_from_context(ctx)
+        # 断点续检（FR-9.3）：引擎把 HashCheckpoint 放进 extras，没有就按原样全量算
+        progress = (getattr(ctx, "extras", {}) or {}).get("hash_progress")
+        baseline = self._baseline_from_context(ctx, progress)
         if baseline is None:
             return []
-        diff = diff_baseline(baseline, ctx.reader, self.params.roots or None, whitelist=self.params.whitelist)
+        diff = diff_baseline(
+            baseline,
+            ctx.reader,
+            self._roots(ctx) or None,
+            whitelist=self._whitelist(ctx),
+            progress=progress,
+        )
         return self.findings_for(diff)
 
-    def _baseline_from_context(self, ctx) -> Baseline | None:
+    def _roots(self, ctx) -> list[str]:
+        """巡检目标清单。``params.roots`` 优先，否则取 ``targets.baseline_paths``。
+
+        这个兜底是必须的：``rules/builtin.yaml`` 里刻意没写 ``params.roots``
+        （"清单属于站点配置，不属于检测逻辑"），目标统一放在 ``targets.baseline_paths``。
+        早前引擎没把它注入 extras，结果是**内置完整性规则永远 0 条结论**，
+        报告上却和"文件都没变"长得一样 —— 属于最危险的那类沉默。
+        """
+        if self.params.roots:
+            return [str(item) for item in self.params.roots]
+        extras: dict[str, Any] = getattr(ctx, "extras", {}) or {}
+        return [str(item) for item in (extras.get("baseline_paths") or [])]
+
+    def _whitelist(self, ctx) -> list[str]:
+        """白名单合并：站点级（targets.whitelist）+ 规则级（params.whitelist）。
+
+        取并集而不是覆盖：站点白名单是"这台机器上不关心的路径"，
+        规则白名单是"这条规则额外豁免的"，两者都要生效；覆盖会让站点配置
+        在某条规则上被悄悄失效。
+        """
+        merged = [str(item) for item in self.params.whitelist]
+        extras: dict[str, Any] = getattr(ctx, "extras", {}) or {}
+        for item in extras.get("whitelist") or []:
+            if str(item) not in merged:
+                merged.append(str(item))
+        return merged
+
+    def _baseline_from_context(self, ctx, progress: Any = None) -> Baseline | None:
         """基线来源优先级：``extras["baseline"]`` → ``extras["baseline_path"]`` → 现场采集（仅当允许）。"""
         extras: dict[str, Any] = getattr(ctx, "extras", {}) or {}
         baseline = extras.get("baseline")
@@ -56,9 +91,15 @@ class FileIntegrity:
         path = extras.get("baseline_path")
         if path:
             return Baseline.load(path)
-        if not self.params.roots:
+        roots = self._roots(ctx)
+        if not roots:
             return None
-        return build_baseline(ctx.reader, self.params.roots, algorithm=self.params.algorithm)
+        return build_baseline(
+            ctx.reader,
+            roots,
+            algorithm=self.params.algorithm,
+            progress=progress,
+        )
 
     # -------------------------------------------------------------- 差异转告警
 

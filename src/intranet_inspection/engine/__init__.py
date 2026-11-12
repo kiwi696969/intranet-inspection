@@ -14,9 +14,11 @@
 | ``coverage`` | 日志源探测与"覆盖情况"（契约 §5.4） |
 | ``task`` | 单条规则执行、超时放弃、异常隔离 |
 | ``state`` | SQLite WAL：冷静期去重、按源分片的结论缓存、巡检记录 |
+| ``checkpoint`` | 断点续检：哈希进度会话、批量落盘、中断恢复（FR-9.3） |
 | ``runner`` | 串起以上四者：预处理共享 → 并发 → 去重 → 汇总 |
 """
 
+from .checkpoint import HashCheckpoint, prune_sessions, session_key
 from .errors import CheckerTimeout, EngineError, ParamError
 from .runner import MODE_AUTO, MODE_FULL, MODE_INCREMENTAL, InspectionEngine, RunResult
 from .state import StateStore
@@ -25,6 +27,7 @@ from .task import TaskResult
 __all__ = [
     "CheckerTimeout",
     "EngineError",
+    "HashCheckpoint",
     "InspectionEngine",
     "MODE_AUTO",
     "MODE_FULL",
@@ -33,4 +36,6 @@ __all__ = [
     "RunResult",
     "StateStore",
     "TaskResult",
+    "prune_sessions",
+    "session_key",
 ]

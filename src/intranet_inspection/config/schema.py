@@ -17,6 +17,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -44,6 +45,19 @@ EXPECTED_BY_TYPE: dict[str, str] = {
     "too_short": "至少一项",
     "value_error": "合法取值",
 }
+
+
+_WINDOWS_ABS = re.compile(r"^[A-Za-z]:[\\/]")
+
+
+def _is_absolute_path(path: str) -> bool:
+    """绝对路径判定：POSIX ``/`` 开头，或 Windows 盘符（``C:\\`` / ``C:/``）。
+
+    原来只认 ``startswith("/")``。巡检目标机是 Linux，但开发与演示在本机 Windows 上跑，
+    ``D:/demo/etc`` 是货真价实的绝对路径却被拒 —— 现场演示时会先卡在配置校验。
+    相对路径仍然拒：它的基准是"配置文件所在目录"，换个人执行结果就不同。
+    """
+    return path.startswith("/") or bool(_WINDOWS_ABS.match(path))
 
 
 def supported_formats() -> list[str]:
@@ -75,6 +89,9 @@ class EngineConfig(_Section):
     #: 单个检查项超时（秒）。防止一个卡死的检查拖垮整轮。
     task_timeout: float = Field(default=60.0, gt=0)
     incremental: bool = True
+    #: 断点续检（FR-9.3）。大范围哈希校验被打断后，下次从断点继续。
+    #: 关掉等于"每次中断都从头重算"，只在怀疑进度记错时才需要。
+    resume: bool = True
 
 
 class CacheConfig(_Section):
@@ -91,6 +108,9 @@ class LogSourceConfig(_Section):
     name: str = Field(min_length=1)
     format: str = "syslog"
     candidates: list[str] = Field(min_length=1)
+    #: 契约 §5.5 取值链的中间一环：日志行内没有主机名时（Web/auditd）用它补。
+    #: 行内值优先，配置不能覆盖行内值 —— 归集目录写错时，真实主机名不该被悄悄改掉。
+    host: str | None = Field(default=None, min_length=1)
     #: 站点没部署该服务时缺失属正常，不产出 data_source_missing
     optional: bool = False
     #: 多行合并窗口（秒）。**默认 None = 不合并**。
@@ -132,6 +152,10 @@ class LogSourceConfig(_Section):
 
 class TargetsConfig(_Section):
     log_sources: list[LogSourceConfig] = Field(default_factory=list)
+    #: 被巡检主机标识。只影响**默认 host** 与断点会话键，不参与日志解析：
+    #: 日志里的主机名以行内值为准（契约 §5.5），这里填的是"这台机器叫什么"。
+    #: 留空即 ``localhost``；多目标归集到同一状态库时要填，否则断点会串台。
+    host: str = ""
     baseline_paths: list[str] = Field(default_factory=list)
     whitelist: list[str] = Field(default_factory=list)
 
@@ -139,7 +163,7 @@ class TargetsConfig(_Section):
     @classmethod
     def _check_abs(cls, value: list[str]) -> list[str]:
         for item in value:
-            if not item.startswith("/"):
+            if not _is_absolute_path(item):
                 raise ValueError(f"路径 {item!r} 必须是绝对路径")
         return value
 

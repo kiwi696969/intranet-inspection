@@ -11,6 +11,7 @@ CLI 是组员唯一会直接接触的入口，所以这里的每一条输出都�
 
 from __future__ import annotations
 
+import json
 from typing import Optional
 
 import typer
@@ -257,6 +258,13 @@ def state_show(
     console.print(f"  去重记忆 {stats['fingerprints']} 条指纹")
     console.print(f"  增量缓存 {stats['sources']} 个日志源")
     console.print(f"  巡检记录 {stats['runs']} 轮")
+    unfinished = int(stats.get("unfinished_hash_sessions") or 0)
+    if unfinished:
+        # 有未完成断点意味着"上次哈希校验被打断过"，不是错误，但要看一眼
+        console.print(
+            f"  未完成断点 {unfinished} 个（inspect state progress 查看）",
+            style="yellow",
+        )
 
     if history:
         console.print()
@@ -272,6 +280,91 @@ def state_show(
                 str(row["failed"]),
             )
         console.print(table)
+
+
+@state_app.command("progress")
+def state_progress(
+    config: Optional[str] = typer.Option(None, "--config", "-c", help=_CONFIG_HELP),
+    session: Optional[str] = typer.Option(None, "--session", "-s", help="只看指定会话"),
+    clear: bool = typer.Option(False, "--clear", help="清掉该会话的断点明细（下次从头算）"),
+    all_sessions: bool = typer.Option(False, "--all", help="配合 --clear：清掉全部会话"),
+) -> None:
+    """查看/清理哈希校验断点（FR-9.3）。
+
+    断点是"上次没算完、下次接着算"的进度，**不是结果**。中断后保留是正常的；
+    但若怀疑进度记错了（比如文件在中断窗口被改过而 mtime 没变），
+    用 ``--clear`` 让下一轮从头重算 —— 代价只是多算一遍哈希。
+    """
+    loaded, error = check_config(config)
+    if error or loaded is None:
+        console.print(error or "配置校验失败", style="red")
+        raise typer.Exit(code=1)
+    if clear and not (session or all_sessions):
+        console.print(
+            "--clear 必须指定 --session <会话> 或 --all，"
+            "避免误清一个正在被别的巡检使用的断点",
+            style="yellow",
+        )
+        raise typer.Exit(code=1)
+
+    try:
+        with StateStore(loaded.app.cache.db_path) as store:
+            rows = store.hash_sessions()
+            if session:
+                rows = [row for row in rows if row.get("session") == session]
+            if clear:
+                targets = [row["session"] for row in rows]
+                removed = sum(store.hash_progress_clear(item) for item in targets)
+                console.print(
+                    f"已清掉 {len(targets)} 个会话的 {removed} 条断点进度，下一轮将从头重算"
+                )
+                return
+            detail = {
+                row["session"]: store.hash_progress_count(row["session"]) for row in rows
+            }
+    except EngineError as exc:
+        console.print(f"状态库无法打开：{exc}", style="red")
+        raise typer.Exit(code=1) from None
+
+    if not rows:
+        console.print("没有断点记录（从未跑过哈希校验，或每次都在超时前正常跑完）")
+        return
+
+    table = Table(title="哈希校验断点", header_style="bold")
+    for column in ("会话", "目标主机", "算法", "范围", "进度", "更新于", "状态"):
+        table.add_column(column)
+    for row in rows:
+        total = int(row.get("total") or 0)
+        if row.get("finished_at"):
+            # 已完成的会话明细已清，只剩统计值
+            done = int(row.get("done") or 0)
+        else:
+            # 未完成的会话以明细条数为准 —— 那才是下次真正能复用的量
+            done = detail[row["session"]]
+        if total > 0:
+            pct = f"{done}/{total}（{done * 100 // total}%）"
+        else:
+            pct = f"{done}/?"
+        try:
+            roots = json.loads(row.get("roots_json") or "[]")
+        except ValueError:
+            roots = []
+        table.add_row(
+            row["session"],
+            row.get("host") or "-",
+            row.get("algorithm") or "-",
+            ", ".join(str(item) for item in roots) or "-",
+            pct,
+            (row.get("updated_at") or "")[:19],
+            "已完成" if row.get("finished_at") else "[yellow]待续检[/yellow]",
+        )
+    console.print(table)
+    pending = [row for row in rows if not row.get("finished_at")]
+    if pending:
+        console.print(
+            f"\n{pending[0]['session']} 等 {len(pending)} 个会话下次会自动续检；"
+            "要丢弃进度重算：inspect state progress --clear --session <会话>"
+        )
 
 
 @state_app.command("reset")

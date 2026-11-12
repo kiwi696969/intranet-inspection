@@ -31,7 +31,7 @@ import hashlib
 import json
 import secrets
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Sequence
 
@@ -44,6 +44,7 @@ from ..reader import STATUS_OK, LogSource, SourceCoverage
 from ..reader.file_reader import FileReader
 from ..reader.sources import format_coverage
 from . import task as task_mod
+from .checkpoint import HashCheckpoint, session_key
 from .coverage import READ_ERRORS, MISSING_RULE_ID, mark_unreadable, missing_finding, probe
 from .errors import EngineError
 from .state import StateStore, finding_from_dict
@@ -76,6 +77,8 @@ class RunResult:
     reused_sources: dict[str, bool] = field(default_factory=dict)
     dry_run: bool = True
     config_digest: str = ""
+    #: 断点续检统计（FR-9.3）：每条用上进度的规则一项，含 total/done/复用数量
+    checkpoints: list[dict[str, Any]] = field(default_factory=list)
 
     # ---------------------------------------------------------------- 派生视图
     @property
@@ -147,7 +150,40 @@ class RunResult:
             "suppressed": len(self.suppressed),
             "coverage": [c.format_line() for c in self.coverage],
             "reused_sources": [n for n, reused in self.reused_sources.items() if reused],
+            "checkpoints": list(self.checkpoints),
         }
+
+    def resume_lines(self) -> list[str]:
+        """断点续检的可读结论（FR-9.3）。
+
+        三种情况各给一句话，因为它们的含义完全不同：
+
+        - **续上了**：复用 X 个旧哈希、本轮只算 Y 个 —— 这是"省了多久"的证据；
+        - **被打断**：进度已存，下次自动续 —— 要让人知道本轮结论不完整；
+        - **正常算完**：只报文件数，没有复用 —— 明细已清，下轮会全部重算。
+        """
+        out: list[str] = []
+        for item in self.checkpoints:
+            rule_id = item.get("rule_id", "?")
+            total = int(item.get("total") or 0)
+            done = int(item.get("done") or 0)
+            reused = int(item.get("reused_hashes") or 0)
+            fresh = int(item.get("new_hashes") or 0)
+            if item.get("status") == "completed":
+                if reused:
+                    out.append(
+                        f"断点续检 {rule_id}：复用上次已算的 {reused} 个哈希，"
+                        f"本轮只算 {fresh} 个（共 {total or done} 个文件）"
+                    )
+                elif done:
+                    out.append(f"哈希校验 {rule_id}：算完 {done} 个文件")
+            else:
+                # 结论不完整这件事必须说出来，否则"0 条高危"会被读成"没问题"
+                out.append(
+                    f"断点已保存 {rule_id}：本轮算到 {done}/{total or '?'} 个文件，"
+                    f"下次自动从断点继续（结论不完整，不代表没有风险）"
+                )
+        return out
 
     def lines(self) -> list[str]:
         """给人看的文本结论。CLI 直接打印，报告模板也能复用。"""
@@ -167,6 +203,8 @@ class RunResult:
             reused = [n for n, flag in self.reused_sources.items() if flag]
             if reused:
                 out.append(f"增量：复用上轮结论的日志源 {', '.join(reused)}")
+
+        out.extend(self.resume_lines())
 
         if self.suppressed and self.outstanding_high:
             out.append(
@@ -221,6 +259,7 @@ class InspectionEngine:
         max_workers: int | None = None,
         task_timeout: float | None = None,
         incremental: bool | None = None,
+        resume: bool | None = None,
         engine_factory: Callable[[int], ThreadPoolExecutor] | None = None,
         resolver: Callable[[str], type] | None = None,
     ) -> None:
@@ -235,6 +274,12 @@ class InspectionEngine:
         self.incremental = (
             incremental if incremental is not None else self.app.engine.incremental
         )
+        #: 断点续检开关（FR-9.3）。关掉就是"中断后从头重算"，行为与 M4 一致。
+        self.resume = (
+            resume if resume is not None else bool(getattr(self.app.engine, "resume", True))
+        )
+        #: 目标主机标识。进断点会话键，避免多目标时进度串台。
+        self._host = str(getattr(self.app.targets, "host", "") or "localhost")
         self._engine_factory = engine_factory or (
             lambda workers: ThreadPoolExecutor(
                 max_workers=workers, thread_name_prefix="inspect"
@@ -375,6 +420,10 @@ class InspectionEngine:
                 "reused_sources": [name for name, flag in reused.items() if flag],
                 "run_id": run_id,
                 "config_digest": self.loaded.digest,
+                # 完整性检查的目标清单与豁免清单来自站点配置，不属于规则定义。
+                # 早前没注入，内置 file_integrity 规则一直空转（见 docs/a-delivery-m3.md）
+                "baseline_paths": list(self.app.targets.baseline_paths),
+                "whitelist": list(self.app.targets.whitelist),
             },
         )
 
@@ -383,8 +432,14 @@ class InspectionEngine:
             for source, coverage in zip(sources, coverages)
             if coverage.status == STATUS_OK
         }
-        tasks = self._run_tasks(
-            rules, ctx, available, reused, cached_findings, configured=set(reused)
+        tasks, checkpoint_stats = self._run_tasks(
+            rules,
+            ctx,
+            available,
+            reused,
+            cached_findings,
+            configured=set(reused),
+            state=state,
         )
 
         # ---- 4. 去重 + 汇总
@@ -422,6 +477,7 @@ class InspectionEngine:
             reused_sources=reused,
             dry_run=self.app.tool.dry_run,
             config_digest=self.loaded.digest,
+            checkpoints=checkpoint_stats,
         )
 
         self._persist(state, result, signatures, reused, tasks)
@@ -437,7 +493,8 @@ class InspectionEngine:
         cached_findings: dict[str, list[Finding]],
         *,
         configured: set[str],
-    ) -> list[task_mod.TaskResult]:
+        state: StateStore | None = None,
+    ) -> tuple[list[task_mod.TaskResult], list[dict[str, Any]]]:
         results: dict[str, task_mod.TaskResult] = {}
         pending: list[RuleDef] = []
 
@@ -481,32 +538,101 @@ class InspectionEngine:
             pending.append(rule)
 
         if not pending:
-            return [results[rule.id] for rule in rules]
+            return [results[rule.id] for rule in rules], []
+
+        # 完整性规则没有目标清单时，结论为空且与"文件都没变"长得一样。
+        # 与"日志源未配置"同一条原则：无结论必须出声。
+        for rule in pending:
+            if rule.checker != "file_integrity":
+                continue
+            if rule.params.get("roots") or self.app.targets.baseline_paths:
+                continue
+            self.warnings.append(
+                f"规则 {rule.id!r} 没有巡检目标（params.roots 与 targets.baseline_paths "
+                "都为空），本条不产出任何结论 —— 这不代表文件没有被篡改"
+            )
 
         workers = max(1, min(self.max_workers, len(pending)))
-        with self._engine_factory(workers) as pool:
-            futures = {
-                pool.submit(
-                    task_mod.execute,
-                    rule,
-                    ctx,
-                    timeout=self.task_timeout,
-                    resolver=self._resolver,
-                ): rule
-                for rule in pending
-            }
-            for future, rule in futures.items():
-                try:
-                    results[rule.id] = future.result()
-                except Exception as exc:  # pragma: no cover - execute 内部已兜底
-                    results[rule.id] = task_mod.TaskResult(
-                        rule_id=rule.id,
-                        checker_id=rule.checker,
-                        status=task_mod.STATUS_ERROR,
-                        message=f"调度失败：{type(exc).__name__}: {exc}",
-                    )
 
-        return [results[rule.id] for rule in rules]
+        #: 断点续检：只有哈希校验类规则需要进度句柄，其余规则共用同一个 ctx
+        checkpoints: dict[str, HashCheckpoint] = {}
+        contexts: dict[str, Context] = {}
+        for rule in pending:
+            checkpoint = self._checkpoint_for(rule, state) if state is not None else None
+            if checkpoint is None:
+                contexts[rule.id] = ctx
+                continue
+            checkpoints[rule.id] = checkpoint
+            contexts[rule.id] = replace(
+                ctx, extras={**ctx.extras, "hash_progress": checkpoint}
+            )
+
+        checkpoint_stats: list[dict[str, Any]] = []
+        try:
+            with self._engine_factory(workers) as pool:
+                futures = {
+                    pool.submit(
+                        task_mod.execute,
+                        rule,
+                        contexts[rule.id],
+                        timeout=self.task_timeout,
+                        resolver=self._resolver,
+                    ): rule
+                    for rule in pending
+                }
+                for future, rule in futures.items():
+                    try:
+                        results[rule.id] = future.result()
+                    except Exception as exc:  # pragma: no cover - execute 内部已兜底
+                        results[rule.id] = task_mod.TaskResult(
+                            rule_id=rule.id,
+                            checker_id=rule.checker,
+                            status=task_mod.STATUS_ERROR,
+                            message=f"调度失败：{type(exc).__name__}: {exc}",
+                        )
+        finally:
+            # 这一段的语义比代码长，值得写清：
+            #   任务成功 → finish()：清明细，下一轮全部重算（绝不能拿缓存当结果）
+            #   失败/超时/进程被中断 → abort()：只落盘不清，下次从这里接着算
+            for rule_id, checkpoint in checkpoints.items():
+                stats = checkpoint.stats()
+                stats["rule_id"] = rule_id
+                outcome = results.get(rule_id)
+                completed = outcome is not None and outcome.status == task_mod.STATUS_OK
+                if completed:
+                    checkpoint.finish()
+                else:
+                    checkpoint.abort()
+                stats["status"] = "completed" if completed else "pending"
+                checkpoint_stats.append(stats)
+
+        return [results[rule.id] for rule in rules], checkpoint_stats
+
+    def _checkpoint_for(
+        self, rule: RuleDef, state: StateStore
+    ) -> HashCheckpoint | None:
+        """给需要断点的规则建进度句柄（FR-9.3）。
+
+        只认 ``file_integrity``：它才是"几万个文件、每个都要算 SHA-256"的那个。
+        目标清单与校验器同源：``params.roots`` → ``targets.baseline_paths``。
+        两处都空时不做断点 —— 会话键要由目标清单算，没有清单就没有身份。
+        """
+        if not self.resume or rule.checker != "file_integrity":
+            return None
+        params = rule.params or {}
+        roots = [str(item) for item in (params.get("roots") or [])]
+        if not roots:
+            roots = [str(item) for item in self.app.targets.baseline_paths]
+        if not roots:
+            return None
+        algorithm = str(params.get("algorithm") or "sha256")
+        return HashCheckpoint(
+            state,
+            session=session_key(roots=roots, algorithm=algorithm, host=self._host),
+            algorithm=algorithm,
+            roots=roots,
+            host=self._host,
+        )
 
     # ---------------------------------------------------------------- 汇总
     def _collect_findings(
