@@ -128,6 +128,20 @@ def _parse_iso(text: str) -> datetime:
     return datetime.fromisoformat(text)
 
 
+def _opt_int(value: Any) -> int | None:
+    """状态库里读回的可选整数。旧行没有这一列 → ``None``（未知），不当 0 用。
+
+    0 与 ``None`` 在这里语义不同：``raw_lines_total=0`` 断言"一条都没命中"，
+    而 ``None`` 只说"这轮没统计"。混为一个值会让报告写出「显示 5/0 行」。
+    """
+    if value is None or value == "":
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 # ---------------------------------------------------------------- Finding 序列化
 def finding_to_dict(finding: Finding) -> dict[str, Any]:
     """复用 :meth:`Finding.to_dict`，不另造一套字段（两套早晚会漂移）。"""
@@ -147,6 +161,8 @@ def finding_from_dict(data: Mapping[str, Any]) -> Finding:
         reproduce=str(evidence_data.get("reproduce") or ""),
         hash_diff=evidence_data.get("hash_diff"),
         config_ref=evidence_data.get("config_ref"),
+        raw_lines_total=_opt_int(evidence_data.get("raw_lines_total")),
+        raw_lines_shown=_opt_int(evidence_data.get("raw_lines_shown")),
     )
     found_at = data.get("found_at")
     kwargs: dict[str, Any] = {}

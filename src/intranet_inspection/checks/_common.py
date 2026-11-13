@@ -82,6 +82,9 @@ def evidence_from_events(events: Sequence[Event], *, reproduce: str, limit: int 
 
     行号会随日志增长而变，但证据本身每次巡检都该指向**当前**位置 ——
     指纹不包含行号（见 `Evidence.stable_token`），所以这里给最新的位置是正确的。
+
+    ``limit`` 会截断证据行，所以同时记下**总数**（``raw_lines_total``）：
+    报告写「显示 5/37 行」才有意义，只写「显示 5 行」读不出截掉了多少。
     """
     from ..models import Evidence
 
@@ -90,4 +93,6 @@ def evidence_from_events(events: Sequence[Event], *, reproduce: str, limit: int 
         raw_lines=[e.raw for e in picked],
         locations=[e.locator for e in picked],
         reproduce=reproduce,
+        raw_lines_total=len(events),
+        raw_lines_shown=len(picked),
     )

@@ -1,10 +1,12 @@
-# 接口契约 v1.2
+# 接口契约 v1.3
 
 > 冻结日期：第 1 周（2026-11-10）
 > 状态：**已冻结**。
 > - **v1.1** 向后兼容增补：新增 `Reader.read_bytes`、`Finding.host`、字段键名对齐。
 > - **v1.2** 向后兼容增补：指纹算法升级为 `stable_token`、新增 §5.5 `log_sources[].host`、
 >   明确 `Severity` 保持四级（不引入 `critical`）、明确 checker 发现与未实现告警。
+> - **v1.3** 向后兼容增补：`Evidence` 新增 `raw_lines_total` / `raw_lines_shown`，
+>   报告可写「显示 5/37 行」；两者默认 `None`（未统计），旧数据与旧 checker 不受影响。
 > 维护人：A（架构与核心引擎）
 
 **这份文档不是说明文档，是硬约束。** B 和 C 在各自分支上按此并行开发，第 2 周开始不接受"接口对不上"作为延期理由。
@@ -104,10 +106,17 @@ fingerprint = sha256(rule_id | host | subject | evidence.stable_token())[:16]
 | 字段 | 说明 |
 |---|---|
 | `raw_lines` | 命中的原始行，最多保留 5 行 |
+| `raw_lines_total` | 命中行**总数**（可能大于 `len(raw_lines)`）；`None` = 未统计 |
+| `raw_lines_shown` | `raw_lines` 实际保留的条数；`None` = 未统计 |
 | `locations` | `["/var/log/auth.log:1221", ...]` |
 | `reproduce` | 一条可直接执行的复现命令，如 `grep -n "Failed password" /var/log/auth.log` |
 | `hash_diff` | 哈希类发现专用：`"旧哈希 -> 新哈希"` |
 | `config_ref` | 配置类发现专用：`"sshd_config:PermitRootLogin"` |
+
+**报告必须用两个数一起写「原始行（显示 5/37 行）」。** 只写"仅显示前 5 行"说不出
+截掉了 32 行还是 1 行 —— 而"截了多少"正是会不会漏掉关键行的分界。两个字段都是
+`None` 时（旧数据）写「显示 5 行」并注明未统计，不要拿 `len(raw_lines)` 冒充总数。
+`raw_lines_total=0` 与 `None` 不等价：前者断言"一条都没命中"，后者只说"没统计"。
 
 ### Snapshot —— 巡检快照
 

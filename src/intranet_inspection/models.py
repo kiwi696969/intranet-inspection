@@ -67,6 +67,12 @@ class Evidence:
     reproduce: str = ""
     hash_diff: str | None = None
     config_ref: str | None = None
+    #: 命中行的**总数**（可能大于 ``len(raw_lines)``）。``None`` = 未统计。
+    #: 报告要写「原始行（显示 5/37 行）」而不是「仅显示前 5 行」——
+    #: 后者说不出截掉了 32 行还是 1 行，而这两者对"会不会漏掉关键行"完全不同。
+    raw_lines_total: int | None = None
+    #: ``raw_lines`` 实际保留的条数。与 ``raw_lines_total`` 一起给，报告层不必自己数。
+    raw_lines_shown: int | None = None
 
     def is_complete(self) -> bool:
         has_proof = bool(self.raw_lines or self.hash_diff or self.config_ref)
@@ -182,6 +188,8 @@ class Finding:
                 "reproduce": self.evidence.reproduce,
                 "hash_diff": self.evidence.hash_diff,
                 "config_ref": self.evidence.config_ref,
+                "raw_lines_total": self.evidence.raw_lines_total,
+                "raw_lines_shown": self.evidence.raw_lines_shown,
             },
         }
 
