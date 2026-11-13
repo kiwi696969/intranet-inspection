@@ -1,27 +1,34 @@
-# M3 交付说明（断点续检，FR-9.3）
+# M3 交付说明（增量与状态缓存，FR-9）
 
-维护人：A（架构与核心引擎）　对应里程碑：M3　日期：2026-11-12
-
----
-
-## 一、M3 的判定：只有一项是真缺口
-
-`docs/requirements.md` 的 FR-9 有四条，M4 已经覆盖了三条：
-
-| 编号 | 要求 | 状态 |
-|---|---|---|
-| FR-9.1 | 按指纹去重，冷静期内不重复发送 | M4 已完成（`state.should_emit`） |
-| FR-9.2 | 按日志源分片缓存结论，未变即复用 | M4 已完成（`source_state` + 签名） |
-| **FR-9.3** | **大范围哈希校验被打断后从断点继续（P2）** | **本次交付** |
-| FR-9.4 | 巡检记录落库，可查最近 N 轮 | M4 已完成（`recent_runs`） |
-
-所以 M3 的全部工作量集中在 FR-9.3。之所以值得单独做：`/etc + /usr/bin` 有几万个文件，
-全量 SHA-256 要几十秒到几分钟；`task_timeout`、Ctrl-C、机器重启都会让这一轮白跑，
-下一轮从头再算 —— 文件没变、哈希没变，纯属浪费。
+维护人：A（架构与核心引擎）　对应里程碑：M3　日期：2026-11-12（11-12 二次补齐）
 
 ---
 
-## 二、四个刻意的语义决定
+## 一、FR-9 四条对照（口径以 `docs/requirements.md` 为准）
+
+> 早先本文件把 FR-9 的子项编号写串了（把「指纹去重」「日志源分片」当成了 9.1/9.2）。
+> 11-12 按需求文档逐条重对，下面是唯一口径。
+
+| 编号 | 要求 | 优先级 | 落点 | 状态 |
+|---|---|---|---|---|
+| FR-9.1 | 基于文件状态（**inode / mtime / size**）判断是否跳过未变内容 | P1 | `hash_progress` 三元判据 + `_unchanged_since` | ✅ 11-12 补齐 inode 项 |
+| FR-9.2 | 状态持久化到本地 SQLite，支持并发安全写入 | P1 | `StateStore`（WAL + busy_timeout + 单写事务） | ✅ 11-12 补并发用例 |
+| FR-9.3 | 大范围文件校验中断后可断点续检 | P2 | `HashCheckpoint` + `inspect state progress` | ✅ 11-11 交付 |
+| FR-9.4 | 增量模式与全量模式可切换，**结果须一致** | P0 | `--mode full/incremental` + 一致性用例 | ✅ 已有用例锁住 |
+
+另有两条易混的、**不属于 FR-9** 的能力，避免验收时对错表：
+
+- 指纹去重与冷静期 = FR-5（`state.should_emit`，M4）
+- 日志源按签名复用 = FR-2（`source_state`，M4）
+
+## 二、为什么 FR-9.3 值得单独做
+
+`/etc + /usr/bin` 有几万个文件，全量 SHA-256 要几十秒到几分钟；`task_timeout`、Ctrl-C、
+机器重启都会让这一轮白跑，下一轮从头再算 —— 文件没变、哈希没变，纯属浪费。
+
+---
+
+## 三、四个刻意的语义决定
 
 ### 1. 复用的是 digest，不是结论
 
@@ -61,18 +68,18 @@ size 或 mtime 任何一项对不上 → 丢弃旧 digest，重算
 
 ---
 
-## 三、实现清单
+## 四、实现清单
 
 | 文件 | 改动 | 行数 |
 |---|---|---|
-| `engine/checkpoint.py` | **新增** `HashCheckpoint` / `session_key` / `prune_sessions` | 235 |
-| `engine/state.py` | `SCHEMA_VERSION` 1→2；新增 `hash_session` / `hash_progress` 两表与 7 个方法 | +203 |
+| `engine/checkpoint.py` | **新增** `HashCheckpoint`（含 `get_full`）/ `session_key` / `prune_sessions`（含 `dry_run`） | 258 |
+| `engine/state.py` | `SCHEMA_VERSION` 1→2→**3**；新增 `hash_session` / `hash_progress` 两表与 7 个方法；v3 给进度表加 `inode` 列并带 `ALTER TABLE` 迁移 | +235 |
 | `engine/runner.py` | 断点编排：建句柄 → 注入 `extras` → finish/abort → `RunResult.checkpoints` + `resume_lines()` | +180 |
 | `checks/baseline.py` | `build_baseline` / `diff_baseline` 增加**可选** `progress` 参数 | +90 |
 | `checks/file_integrity.py` | 从 `ctx.extras` 取进度与站点级目标清单 | +51 |
-| `cli.py` | 新增 `inspect state progress`（查看 / `--clear`）；`state show` 提示未完成断点 | +93 |
+| `cli.py` | 新增 `inspect state progress`（查看 / `--clear`）与 `inspect state prune`（`--days` / `--dry-run`）；`state show` 提示未完成断点 | +135 |
 | `config/schema.py` | `engine.resume` 开关；`log_sources[].host`；`targets.host`；绝对路径判定 | +26 |
-| `tests/test_engine_checkpoint.py` | **新增** 47 个用例 | 707 |
+| `tests/test_engine_checkpoint.py` | **新增** 58 个用例（含 inode 判据、旧形状兼容、并发写、prune CLI） | 1054 |
 | `docs/examples/m3_resume_demo.py` | 端到端演示脚本（真实校验器 + 真实文件） | 71 |
 
 新增配置项（全部有默认值，不改旧配置即可用）：
@@ -86,7 +93,7 @@ targets:
 
 ---
 
-## 四、顺手修掉的五个真问题
+## 五、顺手修掉的五个真问题
 
 做 FR-9.3 时接进去才发现的，都属于"沉默型缺陷"——不报错、只是结果不对。
 
@@ -131,10 +138,10 @@ B 的 `LogSource.from_config()` 也已经在读 `item["host"]`，**但 A 的 sch
 
 ---
 
-## 五、实测数据
+## 六、实测数据
 
 ```
-576 passed, 93% 覆盖率（11 秒）
+591 passed, 93% 覆盖率（12 秒）
 engine/checkpoint.py   100%
 checks/file_integrity.py 98%
 config/schema.py        99%
@@ -148,19 +155,66 @@ config/schema.py        99%
 断点续检 file_integrity：复用上次已算的 3 个哈希，本轮只算 2 个（共 5 个文件）
 ```
 
-新增 47 个用例覆盖：会话键稳定性与构成、进度表幂等、完成即清 / 中断保留、
+新增 58 个用例覆盖：会话键稳定性与构成、进度表幂等、完成即清 / 中断保留、
 命中前 stat 复核、同轮复用不重复计算、`resume=false` 不建断点、
 无目标清单时出 warning、CLI 查看与清理。
 
 ---
 
-## 六、需要与其他成员确认的事项
+## 七、11-12 二次补齐：FR-9.1 的 inode 判据 + FR-9.2 的并发 + prune 接 CLI
+
+这一轮不是加功能，是**把 M3 的验收口径补齐**，三处都是"看起来已经做完、实际留了一个口子"。
+
+### 1. FR-9.1 要三项判据，原先只有两项
+
+需求写的是 **inode / mtime / size**，原实现只比 size + mtime。缺 inode 的漏口很具体：
+
+```bash
+cp -p 恶意脚本 /etc/cron.d/backdoor    # size 相同、mtime 用 -p 保成原样
+```
+
+这种改动在"两项判据"下**看起来完全没动过**，续检会把旧 digest 直接交出去 —— 结果
+是漏报，不是慢一点。现在 `hash_progress` 多一列 `inode`（schema v2 → v3），
+`_unchanged_since` 三项全对才复用。
+
+两个刻意的退让：
+
+- **任一侧 inode 为 0 就跳过这项**（旧库迁上来的行、快照回放场景）。拿不准一项就不比
+  那一项；反过来"缺 inode 就整片不复用"，等于让升级后第一次巡检白算几万个哈希。
+- **`get()` 仍是三元组**，带 inode 的四元组走新增的 `get_full()`。改 `get` 的字段数会让
+  按三个变量解包的外部实现当场崩 —— 加方法比改形状便宜。
+
+### 2. FR-9.2 的"并发安全"原先只有说法、没有用例
+
+`StateStore` 一直是 WAL + `busy_timeout` + 单写事务，但没有任何用例证明它能扛住两个
+写入方。补了一条：两个连接各写 100 行，断言 200 行一条不少、无异常（跑了 5 遍稳定）。
+这条用例的价值在于——把 `isolation_level=None` 改回去、或删掉 `busy_timeout`，它立刻红。
+
+### 3. `prune_sessions` 从"只在测试里调"变成真命令
+
+```bash
+inspect state prune --days 7            # 真删
+inspect state prune --days 7 --dry-run  # 只数不删
+```
+
+只清**已完成且过期**的会话，未完成的断点永不自动删。定时任务里建议先 dry-run 跑一周：
+`--days` 配小了的后果是"上次什么时候检过"这类历史被抹掉，而这正是等保要看的东西。
+
+### 4. 顺手修正的文档错误
+
+本文件早先把 FR-9 的子项编号写串了（把「指纹去重」「日志源分片」当成 9.1/9.2）。
+按 `docs/requirements.md` 重对后，第一节已换成唯一口径 —— 验收时会有人拿追踪矩阵对表，
+编号对不上比内容不详细更麻烦。
+
+---
+
+## 八、需要与其他成员确认的事项
 
 ### B（日志读取 / 预处理 / 哈希校验）
 
 | # | 事项 | 说明 |
 |---|---|---|
-| 1 | `checks/baseline.py` 的 `progress` 参数 | **可选参数，默认 None，行为完全不变**。只要求对象有两个方法：`get(path) -> (digest,size,mtime) | None`、`put(path,digest,size,mtime)`。B 独立调用不受影响 |
+| 1 | `checks/baseline.py` 的 `progress` 参数 | **可选参数，默认 None，行为完全不变**。最小要求只有两个方法：`get(path) -> (digest,size,mtime) | None`、`put(path,digest,size,mtime)`；**多实现一个 `get_full()` / `put(..., inode=)` 也不会被打断**（按签名探测，见 §七.1）。B 独立调用不受影响 |
 | 2 | `checks/file_integrity.py` 的取数改动 | 新增 `_roots()` / `_whitelist()`：从 `ctx.extras` 读站点配置；白名单**取并集**（站点 + 规则），不是覆盖 |
 | 3 | `log_sources[].host` 已补进 schema | 契约 §5.5 那条链现在配置侧可用了，`LogSource.from_config()` 不用改 |
 | 4 | `track_source` 进 Reader 协议（v1.3 提案） | **仍在等回复**，`FakeReader` 已补，真实链路还悬着 |
@@ -184,7 +238,7 @@ config/schema.py        99%
 
 ---
 
-## 七、已知局限
+## 九、已知局限
 
 1. **只对 `file_integrity` 生效**。其它 checker（日志类）不做逐文件哈希，没有断点需求；
    日志源的增量复用是另一套机制（`source_state`，M4 已交付）。
@@ -194,5 +248,8 @@ config/schema.py        99%
 4. **并发安全**依赖 SQLite WAL + 单写事务。两个引擎实例同时跑同一会话时，
    后写的覆盖先写的 —— 结果仍然是"部分进度"，不会产生错误结论，但也不会都算数。
    设计上同一台机器的定时任务不该并行，未加跨进程锁。
-5. `prune_sessions`（清理过期**已完成**会话）已实现但未接入定时任务，
-   目前只在测试里调用；未完成的断点永不自动删。
+5. **过期会话清理需手工触发**：`inspect state prune --days N`（可 `--dry-run`）。
+   没有自动定时清理，是因为 `--days` 配错的代价是抹掉"上次什么时候检过"这类
+   审计历史 —— 这个决定留给部署方，工具只保证"未完成的断点永不自动删"。
+6. **inode 判据只在"两侧都知道"时生效**。快照回放、旧库迁移上来的行 inode 为 0，
+   此时退回 size+mtime 两项判据 —— 这是刻意的，但仍然是一个比全新库更弱的状态。

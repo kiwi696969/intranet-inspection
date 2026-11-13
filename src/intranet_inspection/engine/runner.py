@@ -47,6 +47,7 @@ from . import task as task_mod
 from .checkpoint import HashCheckpoint, session_key
 from .coverage import READ_ERRORS, MISSING_RULE_ID, mark_unreadable, missing_finding, probe
 from .errors import EngineError
+from .params import accepts_key
 from .state import StateStore, finding_from_dict
 
 MODE_AUTO = "auto"
@@ -550,6 +551,25 @@ class InspectionEngine:
             self.warnings.append(
                 f"规则 {rule.id!r} 没有巡检目标（params.roots 与 targets.baseline_paths "
                 "都为空），本条不产出任何结论 —— 这不代表文件没有被篡改"
+            )
+
+        # `level` 同样会被静默丢弃：引擎按 params 字段注入，文件/配置类的 6 个
+        # checker（suid_scan / perm_scan / passwd_audit / config_audit / cron_scan /
+        # file_integrity）没有这个字段，等级完全由代码决定。只在**显式配置过**
+        # level 时出声 —— 否则默认值也会触发一轮噪音。
+        for rule in pending:
+            if not rule.level_declared:
+                continue
+            try:
+                checker_cls = self._resolver(rule.checker)
+            except KeyError:
+                continue
+            if accepts_key(checker_cls, "level"):
+                continue
+            self.warnings.append(
+                f"规则 {rule.id!r} 配了 level={rule.level!r}，但 checker {rule.checker!r} "
+                "的等级由代码决定（params 里没有 level 字段），这条配置不会生效 —— "
+                "要改等级得改 checker，或由报告层 severity 统一覆盖"
             )
 
         workers = max(1, min(self.max_workers, len(pending)))

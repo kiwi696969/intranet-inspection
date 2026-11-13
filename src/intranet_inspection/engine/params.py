@@ -99,6 +99,24 @@ def params_type(checker_cls: type) -> type | None:
     return resolved
 
 
+def accepts_key(checker_cls: type, key: str) -> bool:
+    """checker 的 params 是否接收某个键。
+
+    引擎注入 ``rule_id`` / ``level`` 时**按字段过滤**，没有的字段直接丢掉 ——
+    对 ``rule_id`` 是对的（不是每个 checker 都需要身份），但对 ``level`` 就成了
+    沉默的谎：站点把某条规则从 high 改成 low，配置被丢掉、行为一点没变、也不报错。
+
+    有了这个判断，调用方能"发现被丢掉"并出声，而不是假装配置生效了。
+    """
+    try:
+        cls = params_type(checker_cls)
+    except ParamError:
+        return False
+    if cls is None or not dataclasses.is_dataclass(cls):
+        return False
+    return key in {f.name for f in dataclasses.fields(cls)}
+
+
 def _required_fields(cls: type) -> list[str]:
     return [
         f.name

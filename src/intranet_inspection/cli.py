@@ -369,6 +369,51 @@ def state_progress(
         )
 
 
+@state_app.command("prune")
+def state_prune(
+    config: Optional[str] = typer.Option(None, "--config", "-c", help=_CONFIG_HELP),
+    keep_days: int = typer.Option(7, "--days", help="保留最近几天已完成的会话记录"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="只统计会删掉多少，不真删"),
+) -> None:
+    """清理过期的**已完成**哈希会话（状态库瘦身）。
+
+    未完成的断点永不自动删 —— 那正是下次要接着算的东西。这条命令只动
+    "已完成且超过保留期"的会话记录，删掉后不会影响任何正在续检的任务。
+
+    定时任务里建议先 ``--dry-run`` 跑一周，确认数字合理再开真删：
+    ``--days`` 配小了的后果是"上次什么时候检过"这类历史被抹掉，
+    而这恰好是等保检查要看的东西。
+    """
+    from .engine.checkpoint import prune_sessions
+
+    if keep_days < 0:
+        console.print("--days 不能为负（0 表示只保留本次运行产生的记录）", style="red")
+        raise typer.Exit(code=1)
+
+    loaded, error = check_config(config)
+    if error or loaded is None:
+        console.print(error or "配置校验失败", style="red")
+        raise typer.Exit(code=1)
+
+    try:
+        with StateStore(loaded.app.cache.db_path) as store:
+            total = len(store.hash_sessions())
+            removed = prune_sessions(store, keep_days=keep_days, dry_run=dry_run)
+    except EngineError as exc:
+        console.print(f"状态库无法打开：{exc}", style="red")
+        raise typer.Exit(code=1) from None
+
+    if dry_run:
+        console.print(
+            f"预览：{total} 个会话里，{removed} 个已完成且超过 {keep_days} 天；"
+            "去掉 --dry-run 才会真删"
+        )
+    elif removed:
+        console.print(f"已清理 {removed} 个过期会话（保留最近 {keep_days} 天），共 {total} 个")
+    else:
+        console.print(f"没有超过 {keep_days} 天的已完成会话，无需清理")
+
+
 @state_app.command("reset")
 def state_reset(
     config: Optional[str] = typer.Option(None, "--config", "-c", help=_CONFIG_HELP),

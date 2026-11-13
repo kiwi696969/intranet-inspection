@@ -22,8 +22,8 @@ from .baseline import Baseline, DiffResult, build_baseline, diff_baseline
 class FileIntegrityParams:
     """对应 ``rules[].params``。字段名与 YAML 保持一致，便于 A 的配置层直接注入。"""
 
-    #: 规则身份。``rules/builtin.yaml`` 里这条规则的 ``params.rule_id`` 是 ``file_integrity``，
-    #: 而 ``rules[].checker`` 写的是 ``hash_check``（见类上的 aliases）。
+    #: 规则身份。``rules/builtin.yaml`` 里这条规则写的就是 ``checker: file_integrity``，
+    #: 引擎注入的 ``rule_id`` 与它一致；``hash_check`` 只是历史别名（见类上的 aliases）。
     #: Finding 对外只认规则 id，所以这里默认就填规则名，不回落 checker 名。
     rule_id: str = "file_integrity"
     roots: Sequence[str] = field(default_factory=list)
@@ -40,8 +40,8 @@ class FileIntegrityParams:
 @register
 class FileIntegrity:
     id = "file_integrity"
-    #: ``rules/builtin.yaml`` 的 ``file_integrity`` 规则写的是 ``checker: hash_check``。
-    #: 别名让引擎按规则取类能取到，而 Finding 里的 rule_id 仍是 ``file_integrity``。
+    #: 历史别名：``builtin.yaml`` 早期写的是 ``checker: hash_check``。
+    #: 别名让引擎按规则取类仍能取到，而 Finding 里的 rule_id 是 ``file_integrity``。
     aliases = ("hash_check",)
     requires = ["files:baseline"]
 

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import inspect
 import json
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -39,6 +40,9 @@ class BaselineEntry:
     digest: str
     size: int = 0
     mtime: float = 0.0
+    #: 文件系统对象号。**不进基线 JSON**（换文件系统、还原备份都会让它变，而内容
+    #: 一个字没变），只作断点进度的第四项校验依据（FR-9.1）。0 = 未知。
+    inode: int = 0
 
     def to_dict(self) -> dict:
         return {"path": self.path, "digest": self.digest, "size": self.size, "mtime": self.mtime}
@@ -143,10 +147,10 @@ def hash_file(reader: FileReader, path: str, *, algorithm: str = "sha256") -> Ba
     digest = hashlib.new(algorithm, data).hexdigest()
     try:
         stat = reader.stat(path)
-        size, mtime = stat.size, stat.mtime
+        size, mtime, inode = stat.size, stat.mtime, int(getattr(stat, "inode", 0) or 0)
     except ReaderError:
-        size, mtime = len(data), 0.0
-    return BaselineEntry(path=path, digest=digest, size=size, mtime=mtime)
+        size, mtime, inode = len(data), 0.0, 0
+    return BaselineEntry(path=path, digest=digest, size=size, mtime=mtime, inode=inode)
 
 
 #: mtime 比较容差（秒）。REAL 存 double 往返无损，但不同文件系统的时间戳精度
@@ -154,12 +158,19 @@ def hash_file(reader: FileReader, path: str, *, algorithm: str = "sha256") -> Ba
 _MTIME_TOLERANCE = 1e-6
 
 
-def _unchanged_since(reader: FileReader, path: str, size: int, mtime: float) -> bool:
+def _unchanged_since(
+    reader: FileReader, path: str, size: int, mtime: float, inode: int = 0
+) -> bool:
     """断点命中的安全校验：文件可能在"上次中断"和"这次续检"之间被改过。
 
     不复用旧 digest 的代价是多算一次哈希；复用错 digest 的代价是**漏报**——
     攻击者只要在巡检中断的窗口里改文件，就能让续检报"与基线一致"。
-    所以 size 或 mtime 任何一项对不上，一律重算。
+    所以 size / mtime / inode 任何一项对不上，一律重算。
+
+    ``inode`` 是第三项判据，专门对付"外表没换"的改动：``cp -p important.sh``
+    或 ``touch -d`` 能让新文件与原文件的 size + mtime 完全一致，只比这两项时
+    续检会拿旧 digest 交差。任一侧为 0（旧库迁移上来的行、快照回放）则跳过这项
+    —— 拿不准就不比，退回两项判据，不能因为缺 inode 而整片不复用。
     """
     try:
         stat = reader.stat(path)
@@ -167,7 +178,55 @@ def _unchanged_since(reader: FileReader, path: str, size: int, mtime: float) -> 
         return False
     if stat.size != size:
         return False
-    return abs(float(stat.mtime) - float(mtime)) <= _MTIME_TOLERANCE
+    if abs(float(stat.mtime) - float(mtime)) > _MTIME_TOLERANCE:
+        return False
+    current_inode = int(getattr(stat, "inode", 0) or 0)
+    if inode and current_inode and current_inode != inode:
+        return False
+    return True
+
+
+def _progress_row(progress: object | None, path: str) -> tuple[str, int, float, int] | None:
+    """取进度行，统一成 ``(digest, size, mtime, inode)``。
+
+    优先 ``get_full``（带 inode）。协议里公布的只有 ``get``，三元组；老实现
+    直接退回三项、inode 记 0 —— 少一层校验，但不会因为缺方法就整片不复用。
+    """
+    if progress is None:
+        return None
+    getter = getattr(progress, "get_full", None)
+    row = getter(path) if callable(getter) else None
+    if row is None:
+        getter = getattr(progress, "get", None)
+        row = getter(path) if callable(getter) else None
+    if row is None or len(row) < 3:
+        return None
+    inode = int(row[3]) if len(row) > 3 else 0
+    return (str(row[0]), int(row[1]), float(row[2]), inode)
+
+
+def _put_accepts_inode(putter: object) -> bool:
+    """``put`` 是否收 ``inode``。按签名判断，不靠 try/except TypeError ——
+    后者会把 put 内部的真 bug 一起吞掉。"""
+    try:
+        params = inspect.signature(putter).parameters  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return True
+    return "inode" in params
+
+
+def _progress_put(progress: object | None, path: str, entry: BaselineEntry, *, with_inode: bool) -> None:
+    if progress is None:
+        return
+    putter = getattr(progress, "put", None)
+    if not callable(putter):
+        return
+    if with_inode:
+        putter(path, entry.digest, entry.size, entry.mtime, entry.inode)
+    else:
+        putter(path, entry.digest, entry.size, entry.mtime)
 
 
 def collect_paths(
@@ -225,16 +284,16 @@ def build_baseline(
     if callable(set_total):
         set_total(len(paths))
 
+    putter = getattr(progress, "put", None)
+    with_inode = callable(putter) and _put_accepts_inode(putter)
+
     for path in paths:
-        cached = None
-        if progress is not None:
-            getter = getattr(progress, "get", None)
-            cached = getter(path) if callable(getter) else None
+        cached = _progress_row(progress, path)
         if cached is not None:
-            digest, size, mtime = cached
-            if _unchanged_since(reader, path, size, mtime):
+            digest, size, mtime, inode = cached
+            if _unchanged_since(reader, path, size, mtime, inode):
                 baseline.entries[path] = BaselineEntry(
-                    path=path, digest=digest, size=size, mtime=mtime
+                    path=path, digest=digest, size=size, mtime=mtime, inode=inode
                 )
                 continue
             # 文件在中断期间变过：旧 digest 不能再用，落到下面重算
@@ -243,10 +302,7 @@ def build_baseline(
         except (ReaderError, OSError):
             continue
         baseline.entries[path] = entry
-        if progress is not None:
-            putter = getattr(progress, "put", None)
-            if callable(putter):
-                putter(path, entry.digest, entry.size, entry.mtime)
+        _progress_put(progress, path, entry, with_inode=with_inode)
     baseline.missing_roots = missing
     return baseline
 
@@ -278,16 +334,16 @@ def diff_baseline(
     if callable(set_total):
         set_total(len(paths))
 
+    putter = getattr(progress, "put", None)
+    with_inode = callable(putter) and _put_accepts_inode(putter)
+
     for path in paths:
-        cached = None
-        if progress is not None:
-            getter = getattr(progress, "get", None)
-            cached = getter(path) if callable(getter) else None
+        cached = _progress_row(progress, path)
         if cached is not None:
-            digest, size, mtime = cached
-            if _unchanged_since(reader, path, size, mtime):
+            digest, size, mtime, inode = cached
+            if _unchanged_since(reader, path, size, mtime, inode):
                 current[path] = BaselineEntry(
-                    path=path, digest=digest, size=size, mtime=mtime
+                    path=path, digest=digest, size=size, mtime=mtime, inode=inode
                 )
                 continue
             # 文件在中断期间变过：旧 digest 不能再用，落到下面重算
@@ -296,10 +352,7 @@ def diff_baseline(
         except (ReaderError, OSError):
             continue
         current[path] = entry
-        if progress is not None:
-            putter = getattr(progress, "put", None)
-            if callable(putter):
-                putter(path, entry.digest, entry.size, entry.mtime)
+        _progress_put(progress, path, entry, with_inode=with_inode)
 
     result = DiffResult()
     for path, entry in current.items():

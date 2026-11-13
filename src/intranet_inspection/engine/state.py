@@ -35,7 +35,7 @@ from typing import Any
 from ..models import Evidence, Finding, Severity
 from .errors import EngineError
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 #: 冷静期判定结果。写进告警记录，事后能解释"为什么这条没发"
 EMIT_NEW = "new"
@@ -107,6 +107,10 @@ CREATE TABLE IF NOT EXISTS hash_progress (
     digest  TEXT NOT NULL,
     size    INTEGER NOT NULL DEFAULT 0,
     mtime   REAL NOT NULL DEFAULT 0,
+    -- FR-9.1 的第三项判据。只比 size+mtime 会漏掉 `cp -p` / `touch -d` 这类
+    -- "内容换了、外表没换"的改动，续检就会拿旧 digest 交差 —— 那是漏报。
+    -- 0 表示"未知"（旧库迁移上来的行、快照回放场景），此时退回只比 size+mtime。
+    inode   INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (session, path)
 );
 """
@@ -192,14 +196,36 @@ class StateStore:
             self._conn.execute("PRAGMA synchronous=NORMAL")
             self._conn.execute(f"PRAGMA busy_timeout={int(busy_timeout * 1000)}")
             self._conn.executescript(_SCHEMA)
+            self._migrate()
             self._record_schema_version()
             self._conn.commit()
+
+    def _migrate(self) -> None:
+        """把旧库补到当前 schema。
+
+        v1→v2 只是加表，``CREATE TABLE IF NOT EXISTS`` 本身就把活干完了；v2→v3
+        给 ``hash_progress`` **加了一列**，建表语句对已存在的表不生效，必须显式
+        ``ALTER TABLE``。所以这里不能只靠"改版本号就够"。
+
+        失败不抛出：加列失败（例如库文件只读）时，进度查询会退回只比 size+mtime，
+        断点续检仍然可用，只是少一层校验 —— 比让巡检整体起不来强。
+        """
+        columns = {
+            row["name"] for row in self._conn.execute("PRAGMA table_info(hash_progress)")
+        }
+        if "inode" not in columns:
+            try:
+                self._conn.execute(
+                    "ALTER TABLE hash_progress ADD COLUMN inode INTEGER NOT NULL DEFAULT 0"
+                )
+            except sqlite3.Error:  # pragma: no cover - 只读库/极端并发
+                pass
 
     def _record_schema_version(self) -> None:
         """记录 schema 版本。
 
         建表一律用 ``CREATE TABLE IF NOT EXISTS``，所以 v1→v2 这种"只加表"的
-        升级不需要迁移脚本，改个版本号就够。
+        升级不需要迁移脚本，改个版本号就够；**加列不行**，见 :meth:`_migrate`。
 
         库比程序新（降级运行）时保留原版本号不动：程序不认识新表，但不该把
         版本号改小，否则下次升级找不到该走的迁移。
@@ -490,29 +516,49 @@ class StateStore:
         with self._tx() as conn:
             conn.execute(f"UPDATE hash_session SET {', '.join(sets)} WHERE session = ?", args)
 
-    def hash_progress_load(self, session: str) -> dict[str, tuple[str, int, float]]:
-        """一次全取某个会话已完成文件的 ``path -> (digest, size, mtime)``。
+    def hash_progress_load(self, session: str) -> dict[str, tuple[str, int, float, int]]:
+        """一次全取某个会话已完成文件的 ``path -> (digest, size, mtime, inode)``。
 
         逐条查库在五万文件量级会慢一个数量级；整表载入约 10 MB，在 NFR-1.4 的
         300 MB 预算内。真到了百万文件量级再换分页，现在没必要提前复杂化。
+
+        ``inode`` 是第四项判据（FR-9.1）：只比 size+mtime 会漏掉 ``cp -p`` 这类
+        "内容换了、外表没换"的改动。旧库迁上来的行为 0，即"未知"。
         """
         with self._tx() as conn:
             rows = conn.execute(
-                "SELECT path, digest, size, mtime FROM hash_progress WHERE session = ?",
+                "SELECT path, digest, size, mtime, inode FROM hash_progress WHERE session = ?",
                 (session,),
             ).fetchall()
-        return {row["path"]: (row["digest"], int(row["size"]), float(row["mtime"])) for row in rows}
+        return {
+            row["path"]: (
+                row["digest"],
+                int(row["size"]),
+                float(row["mtime"]),
+                int(row["inode"] or 0),
+            )
+            for row in rows
+        }
 
-    def hash_progress_save(self, session: str, rows: Iterable[tuple[str, str, int, float]]) -> int:
-        """批量写入进度，返回写入条数。空批次直接返回，不产生空事务。"""
-        payload = [(session, path, digest, int(size), float(mtime)) for path, digest, size, mtime in rows]
+    def hash_progress_save(self, session: str, rows: Iterable[Sequence[Any]]) -> int:
+        """批量写入进度，返回写入条数。空批次直接返回，不产生空事务。
+
+        每行是 ``(path, digest, size, mtime)`` 或 ``(path, digest, size, mtime, inode)``
+        —— 四元组按"inode 未知"存 0，兼容只实现了旧四参数的外部进度对象。
+        """
+        payload: list[tuple[str, str, str, int, float, int]] = []
+        for row in rows:
+            path, digest, size, mtime = row[0], row[1], row[2], row[3]
+            inode = int(row[4]) if len(row) > 4 else 0
+            payload.append((session, str(path), str(digest), int(size), float(mtime), inode))
         if not payload:
             return 0
         with self._tx() as conn:
             conn.executemany(
-                "INSERT INTO hash_progress(session, path, digest, size, mtime)"
-                " VALUES(?,?,?,?,?) ON CONFLICT(session, path) DO UPDATE SET"
-                " digest = excluded.digest, size = excluded.size, mtime = excluded.mtime",
+                "INSERT INTO hash_progress(session, path, digest, size, mtime, inode)"
+                " VALUES(?,?,?,?,?,?) ON CONFLICT(session, path) DO UPDATE SET"
+                " digest = excluded.digest, size = excluded.size, mtime = excluded.mtime,"
+                " inode = excluded.inode",
                 payload,
             )
         return len(payload)

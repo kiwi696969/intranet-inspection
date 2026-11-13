@@ -36,5 +36,13 @@ jobs:
           python -c "import intranet_inspection.models, intranet_inspection.context, intranet_inspection.registry"
           python -c "import inspect as std; assert 'site-packages' not in std.__file__, 'stdlib inspect 被遮蔽'"
 
+      # 三个自检脚本原本只活在某人本地：写在 tools/ 里、CI 不跑，等于没接线。
+      # verify_rules 会把 builtin.yaml 的 expect_hits 当断言用 —— 条数对不上就红。
+      - name: Rule assembly check
+        run: python tools/verify_rules.py
+
+      - name: Test name uniqueness
+        run: python tools/check_tests_unique.py
+
       - name: Test
         run: pytest -q --cov=intranet_inspection --cov-report=term-missing
