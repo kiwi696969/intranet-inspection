@@ -66,6 +66,24 @@ def test_rejects_empty_candidates():
         AppConfig.model_validate({"targets": {"log_sources": [_source(candidates=[])]}})
 
 
+def test_candidates_accept_windows_drive_path():
+    """`candidates` 与 `baseline_paths` 必须同一个绝对路径判据。
+
+    只认 ``startswith("/")`` 的写法会让 Windows 演示机上任何 ``D:/...`` 候选
+    都被判非法 —— 而"这台机器跑不起来"往往会被当成"配置写错了"，
+    实际是校验器自己把平台差异当成了错误。
+    """
+    app = AppConfig.model_validate(
+        {
+            "targets": {
+                "log_sources": [
+                    _source(candidates=["D:/logs/auth.log", "/var/log/auth.log"])
+                ]
+            }
+        }
+    )
+    assert app.targets.log_sources[0].candidates[0] == "D:/logs/auth.log"
+
 def test_rejects_bad_source_name():
     """规则用 params.source 按名字引用，名字里有空格会让引用变成猜谜。"""
     with pytest.raises(ValidationError):

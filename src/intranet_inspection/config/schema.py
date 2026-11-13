@@ -142,7 +142,9 @@ class LogSourceConfig(_Section):
     @classmethod
     def _check_candidates(cls, value: list[str]) -> list[str]:
         for item in value:
-            if not item.startswith("/"):
+            # 必须与 baseline_paths 同一个判据：只认 `startswith("/")` 会让
+            # Windows 上任何 `D:/...` 候选都被判非法（演示机就是 Windows）。
+            if not _is_absolute_path(item):
                 raise ValueError(
                     f"候选路径 {item!r} 必须是绝对路径"
                     "（相对路径会跟随进程 CWD 变化，不同目录启动读到不同文件）"

@@ -192,24 +192,4 @@ class FileIntegrity:
                 )
             )
 
-        # 内容未变、mtime 变了。只做提示不做告警 —— 见 FileIntegrityParams.ignore_mtime
-        for path, old_mtime, new_mtime in diff.touched:
-            findings.append(
-                Finding(
-                    rule_id=self.rule_id,
-                    level=Severity.INFO,
-                    title=f"文件内容未变但 mtime 变化：{path}",
-                    subject=path,
-                    evidence=Evidence(
-                        locations=[path],
-                        reproduce=f"stat -c '%y %n' {path}",
-                        config_ref=f"mtime {old_mtime:.0f} -> {new_mtime:.0f}",
-                    ),
-                    detail=(
-                        "哈希与基线一致，仅修改时间不同。常见于 touch、包管理器重装、"
-                        "备份还原；若时间对不上任何变更记录，值得看一眼。"
-                    ),
-                )
-            )
-
         return findings
