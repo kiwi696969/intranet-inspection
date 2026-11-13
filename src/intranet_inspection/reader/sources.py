@@ -82,9 +82,14 @@ class SourceCoverage:
         return self.status in (STATUS_MISSING, STATUS_UNREADABLE)
 
     def format_line(self) -> str:
-        """契约 §5.4 的固定格式：``auth ✓ /var/log/auth.log 4412 行``。"""
+        """契约 §5.4 的固定格式：``auth ✓ /var/log/auth.log 4412 行``。
+
+        路径展示统一正斜杠：报告里一半 ``C:\\log\\a`` 一半 ``/var/log/a`` 会很难看，
+        而且复制到别的机器复现时对不上（指纹层本来就不区分，展示层也不该区分）。
+        """
         if self.status == STATUS_OK:
-            return f"{self.name} ✓ {self.path} {self.lines} 行"
+            shown = (self.path or "").replace("\\", "/")
+            return f"{self.name} ✓ {shown} {self.lines} 行"
         if self.status == STATUS_SKIPPED:
             return f"{self.name} ✗ 未找到（optional，跳过）"
         return f"{self.name} ✗ {self.reason or '未找到'}"

@@ -98,6 +98,8 @@ def checkers() -> None:
         console.print(cid)
     if not ids:
         console.print("（暂无已注册的检查项：M4 起由各 checker 提供）")
+    else:
+        console.print(f"[dim]共 {len(ids)} 个检查项[/dim]")
 
 
 @app.command()

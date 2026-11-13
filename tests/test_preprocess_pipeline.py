@@ -189,3 +189,68 @@ def test_two_hosts_same_source_name_are_distinguishable(tmp_path):
         events = list(Preprocessor().iter_events(FileReader(root=tmp_path), source))
         hosts.update(e.host for e in events)
     assert hosts == {"web-01", "web-02"}
+
+
+# ------------------------------------- 契约最小 Reader（没有 track_source）的降级
+#
+# 契约 §三 的 Reader 协议只有 exists / stat / read_text / iter_lines / glob。
+# `track_source` 是 B 的扩展，v1.3 提案未进契约（A 2026-11-12 定：不进契约，
+# 按 AttributeError 降级）。所以 `iter_events` 不能硬依赖它 ——
+# 否则任何第三方 Reader 或最小测试替身都会在解析前就崩，而这属于**契约外的隐式依赖**。
+
+
+class _MinimalReader:
+    """只实现契约要求的那几个方法，**故意不提供** track_source / coverage。"""
+
+    def __init__(self, files: dict[str, str]):
+        self.files = dict(files)
+
+    def exists(self, path: str) -> bool:
+        return path in self.files
+
+    def stat(self, path: str):
+        from intranet_inspection.context import FileStat
+
+        if path not in self.files:
+            raise FileNotFoundError(path)
+        return FileStat(path=path, size=len(self.files[path]), mtime=0.0, inode=1)
+
+    def read_text(self, path: str, encoding: str | None = None) -> str:
+        return self.files[path]
+
+    def read_bytes(self, path: str) -> bytes:
+        return self.files[path].encode("utf-8")
+
+    def iter_lines(self, path: str):
+        for i, line in enumerate(self.files[path].splitlines(), start=1):
+            yield i, line
+
+    def glob(self, pattern: str) -> list[str]:
+        return []
+
+
+def test_iter_events_degrades_without_track_source():
+    """Reader 没有 track_source 时仍然能解析出事件（不抛 AttributeError）。"""
+    path = str(FIXTURES / "auth_ubuntu24.log")
+    text = Path(path).read_text(encoding="utf-8")
+    reader = _MinimalReader({path: text})
+    assert not hasattr(reader, "track_source")
+
+    pre = Preprocessor()
+    events = list(pre.iter_events(reader, LogSource(name="auth", candidates=(path,), fmt="syslog")))
+
+    assert len(events) == 27
+    assert events[0].source == "auth"
+    # 降级路径自己记了一份覆盖，行数仍然可统计
+    assert pre.coverage is not None
+    assert pre.coverage.status == "ok"
+    assert pre.coverage.lines == 27
+
+
+def test_iter_events_degrades_and_reports_missing_source():
+    """候选路径都不存在时，降级路径也要安静返回空，而不是崩。"""
+    reader = _MinimalReader({})
+    pre = Preprocessor()
+    missing = LogSource(name="syslog", candidates=("/nope/a.log",), optional=False)
+    assert list(pre.iter_events(reader, missing)) == []
+    assert pre.coverage is None

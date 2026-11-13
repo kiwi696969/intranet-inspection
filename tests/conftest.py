@@ -22,14 +22,24 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 class FakeReader:
     """内存文件系统，实现 Reader 协议。"""
 
-    def __init__(self, files: dict[str, str]):
+    def __init__(self, files: dict[str, str], modes: dict[str, int] | None = None):
         self.files = dict(files)
+        #: 路径 → 权限位。Windows 上 chmod 改不动 setuid 位，权限类 checker
+        #: （suid_scan / perm_scan）只能靠夹具给定权限位来测。默认 0 = 未知，
+        #: 与"Reader 没提供权限位"的语义一致 —— 要判定的用例必须显式传 mode。
+        self.modes = dict(modes or {})
         self._counter = 0
         #: ``track_source`` 累积的覆盖情况（与 FileReader.coverage 对齐）
         self.coverage: list = []
 
     def exists(self, path: str) -> bool:
-        return path in self.files
+        if path in self.files:
+            return True
+        # 目录本身不在 files 里、但有子文件 → 视作存在（与真实文件系统一致）。
+        # 否则 /etc/cron.d 这类"只作为容器出现"的目录会被判成不存在，
+        # 目录类检查项一个文件都扫不到。
+        prefix = path.rstrip("/") + "/"
+        return any(p.startswith(prefix) for p in self.files)
 
     def stat(self, path: str) -> FileStat:
         """**稳定**的文件状态：同一个 path + 同一份内容，每次调用结果相同。
@@ -47,6 +57,7 @@ class FakeReader:
             size=len(text.encode("utf-8")),
             mtime=float(fingerprint % 10_000),
             inode=fingerprint % 10_000,
+            mode=self.modes.get(path, 0),
         )
 
     def read_text(self, path: str, encoding: str | None = None) -> str:
@@ -98,7 +109,7 @@ class FakeReader:
 
 @pytest.fixture
 def make_reader():
-    return lambda files: FakeReader(files)
+    return lambda files, modes=None: FakeReader(files, modes)
 
 
 @pytest.fixture

@@ -46,13 +46,26 @@ from .sources import (
 )
 
 UTC = timezone.utc
-SNAPSHOT_VERSION = 1
+#: 2 = 清单条目增加 ``mode``（权限位）。读 v1 清单仍兼容，此时 mode=0 表示"未知"。
+SNAPSHOT_VERSION = 2
 MANIFEST_NAME = "manifest.json"
 FILES_DIR = "files"
 
 
 class SnapshotError(RuntimeError):
     """快照损坏、缺清单或校验失败。属于"必须让人看到"的错误，不做降级。"""
+
+
+class SnapshotFileMissing(SnapshotError, FileNotFoundError):
+    """快照里**没有**这个逻辑路径。
+
+    与"快照损坏"必须分开：巡检时 checker 常常会 stat 一个未采集的路径
+    （目录本身、发行版里不存在的文件）。这属于正常情况，调用方按"文件不存在"
+    处理就行；若当成完整性错误往上抛，一个目录缺失就能让整轮巡检中断。
+
+    所以它同时继承 ``FileNotFoundError`` —— ``except FileNotFoundError`` 的
+    调用方（含 ``checks/`` 里遍历目录的代码）无需知道自己面对的是哪种 Reader。
+    """
 
 
 @dataclass(frozen=True)
@@ -65,6 +78,10 @@ class SnapshotEntry:
     size: int
     mtime: float = 0.0
     inode: int = 0
+    #: 文件权限位（含 S_IFxxx）。**v2 才加**，v1 清单没有这个字段 → 读到 0 = 未知。
+    #: 为什么必须存：`suid_scan` / `perm_scan` 靠它判定，缺失时早期实现直接返回
+    #: 0o644，回放就变成"全部合规"——假阴性比误报危险得多。未知要走"判不了"通道。
+    mode: int = 0
 
     def to_dict(self) -> dict:
         return {
@@ -74,6 +91,7 @@ class SnapshotEntry:
             "size": self.size,
             "mtime": self.mtime,
             "inode": self.inode,
+            "mode": self.mode,
         }
 
     @classmethod
@@ -85,6 +103,7 @@ class SnapshotEntry:
             size=int(data.get("size", 0)),
             mtime=float(data.get("mtime", 0.0)),
             inode=int(data.get("inode", 0)),
+            mode=int(data.get("mode", 0)),
         )
 
 
@@ -194,6 +213,7 @@ def create_snapshot(
                 size=len(data),
                 mtime=getattr(stat, "mtime", 0.0),
                 inode=getattr(stat, "inode", 0),
+                mode=getattr(stat, "mode", 0),
             )
 
     (root / MANIFEST_NAME).write_text(
@@ -272,7 +292,9 @@ class SnapshotReader:
             size=entry.size,
             mtime=entry.mtime,
             inode=entry.inode,
-            mode=0o644,
+            # 回放真实权限位；v1 清单没有该字段 → 0 = 未知。
+            # **不能**给个 0o644 的假默认值：权限类检查会据此得出"全部合规"。
+            mode=entry.mode,
         )
 
     def read_bytes(self, path: str) -> bytes:
@@ -355,4 +377,4 @@ class SnapshotReader:
         try:
             return self.manifest.entries[_norm(path)]
         except KeyError as exc:
-            raise SnapshotError(f"快照中没有该文件：{path}") from exc
+            raise SnapshotFileMissing(f"快照中没有该文件：{path}") from exc

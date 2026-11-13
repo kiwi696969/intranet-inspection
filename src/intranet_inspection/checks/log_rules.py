@@ -57,12 +57,51 @@ def _severity(name: str) -> Severity:
         return Severity.MEDIUM
 
 
+#: ``rules[].params.group_by`` 里可能写的键 → ``Event.fields`` 里的真实键。
+#:
+#: 必须做这层映射：``builtin.yaml`` 的 ``ssh_root_login`` 写的是 ``group_by: ip``，
+#: 而字段字典（`docs/event-fields.md`）定的键是 ``src_ip`` —— 直接 ``fields["ip"]``
+#: 取不到值，subject 会静默回落到主机名。后果很严重：**同一台机器上来自不同 IP 的
+#: 两次 root 登录会合成一条 Finding**，第二次直接被去重吞掉（漏报），而且报告里
+#: 的"对象"是不可行动的机器名而不是来源 IP。
+_GROUP_ALIASES: dict[str, str] = {
+    "ip": "src_ip",
+    "src": "src_ip",
+    "source_ip": "src_ip",
+    "dst": "dst_ip",
+    "dest_ip": "dst_ip",
+    "account": "user",
+    "username": "user",
+    "uri": "path",
+    "url": "path",
+    "code": "status",
+}
+
+
+def _field_of(event: Event, name: str) -> str:
+    """按名字取字段值，兼容 ``group_by`` 的别名写法。取不到返回空串。"""
+    if not name:
+        return ""
+    value = event.fields.get(name)
+    if value in (None, ""):
+        value = event.fields.get(_GROUP_ALIASES.get(name, ""))
+    return "" if value in (None, "") else str(value)
+
+
 def _group_events(events: Sequence[Event], group_by: str) -> dict[str, list[Event]]:
+    """分组。``group_by`` 为空时归成一个桶（"只按阈值统计、不区分维度"是合法配置）。"""
+    if not group_by:
+        return {ALL_GROUPS: list(events)}
+
     grouped: dict[str, list[Event]] = defaultdict(list)
     for event in events:
-        key = event.fields.get(group_by) or event.fields.get("src_ip") or event.source
+        key = _field_of(event, group_by) or event.fields.get("src_ip") or event.host
         grouped[str(key)].append(event)
     return grouped
+
+
+#: ``group_by`` 为空时的分组标签
+ALL_GROUPS = "（全部）"
 
 
 def _within_window(events: Sequence[Event], window_minutes: int) -> list[Event]:
@@ -109,31 +148,55 @@ class LogPattern:
         level = _severity(p.level)
         reproduce = _grep_reproduce(p.pattern, hits)
 
-        if not p.group_by or p.threshold <= 1:
+        # 聚合条件：**配了 group_by 或配了阈值，任一成立就不是"命中即报"**。
+        #
+        # 早期实现写的是 `if not group_by or threshold <= 1: 命中即报`，于是
+        # `sudo_failure`（只有 threshold: 5、没有 group_by）永远走不到阈值判断 ——
+        # 3 次失败照样报，阈值形同虚设。C 的样例报告里就是这么暴露出来的。
+        aggregate = bool(p.group_by) or p.threshold > 1
+        if not aggregate:
+            hit = hits[0]
+            subject = _field_of(hit, p.group_by) or hit.fields.get("src_ip") or hit.host
             return [
                 Finding(
                     rule_id=rule_id,
                     level=level,
-                    title=f"命中规则 {rule_id}",
-                    subject=hits[0].fields.get(p.group_by or "src_ip") or hits[0].host,
+                    title=f"命中规则 {rule_id}（{len(hits)} 条）",
+                    subject=subject,
                     evidence=evidence_from_events(hits, reproduce=reproduce),
                     detail=f"共 {len(hits)} 条命中",
                 )
             ]
 
+        min_count = max(p.threshold, 1)
         findings: list[Finding] = []
         for key, group in _group_events(hits, p.group_by).items():
             windowed = _within_window(group, p.window_minutes)
-            if len(windowed) < p.threshold:
+            if len(windowed) < min_count:
                 continue
+
+            if p.group_by:
+                subject = key
+                scope = f"在 {p.window_minutes} 分钟内" if p.window_minutes > 0 else ""
+                title = f"{rule_id}：{key} {scope}命中 {len(windowed)} 次".replace("  ", " ")
+            else:
+                # 不分组 = 只看"窗口内总共发生多少次"，对象就是这台机器
+                subject = windowed[0].host
+                scope = f"在 {p.window_minutes} 分钟内" if p.window_minutes > 0 else ""
+                title = f"{rule_id}：{scope}命中 {len(windowed)} 次".replace("  ", " ")
+
             findings.append(
                 Finding(
                     rule_id=rule_id,
                     level=level,
-                    title=f"{key} 在 {p.window_minutes or '全部'} 分钟内命中 {len(windowed)} 次",
-                    subject=key,
+                    title=title.strip(),
+                    subject=subject,
                     evidence=evidence_from_events(windowed, reproduce=reproduce),
-                    detail=f"阈值 {p.threshold}，窗口 {p.window_minutes} 分钟",
+                    detail=(
+                        f"阈值 {min_count} 次"
+                        + (f" / 窗口 {p.window_minutes} 分钟" if p.window_minutes > 0 else "")
+                        + f"；分组维度 {p.group_by or '不分组'}；实际命中 {len(windowed)} 条"
+                    ),
                 )
             )
         return findings

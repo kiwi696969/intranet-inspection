@@ -22,8 +22,9 @@ from datetime import datetime
 from typing import Iterator
 
 from ..models import Event
-from ..reader import LogSource
+from ..reader import LogSource, SourceCoverage, resolve_candidates
 from ..reader.file_reader import FileReader
+from ..reader.sources import STATUS_OK
 from .multiline import MultiLineMerger, Record
 from .parsers import Parsed, W3CParser, get_parser, is_w3c, wants_multiline
 from .timestamps import UTC
@@ -76,6 +77,8 @@ class Preprocessor:
         self.max_merge_lines = max_merge_lines
         self.host_default = host_default
         self.stats = PreprocessStats()
+        #: 最近一次 iter_events 的覆盖记录（Reader 无 track_source 时也能观测）
+        self.coverage: SourceCoverage | None = None
         self._last_ts: datetime | None = None
         self._source_host: str | None = None
 
@@ -84,11 +87,25 @@ class Preprocessor:
         self._last_ts = None
         self._source_host = source.host
 
-        coverage = reader.track_source(source)
-        if coverage.path is None:
-            return  # 缺日志不产事件，覆盖情况已在 reader.coverage 里
+        # 契约 §三 的 Reader 协议只有 exists / stat / read_text / iter_lines / glob。
+        # `track_source` 是我的**扩展**，v1.3 提案没进契约（A 2026-11-12 定：不进契约，
+        # 按 AttributeError 降级）。所以这里必须能降级，否则任何第三方 Reader
+        # （或最小实现的测试替身）都会在解析前就崩 —— 那是契约外的隐式依赖。
+        coverage = None
+        tracker = getattr(reader, "track_source", None)
+        if callable(tracker):
+            coverage = tracker(source)
+            path = getattr(coverage, "path", None)
+        else:
+            path = resolve_candidates(source.candidates, reader.exists)
+            if path is not None:
+                # 自己记一份覆盖，保证行数仍然可统计（report 层从 reader.coverage 取，
+                # 没有扩展的 Reader 拿不到，这里至少让 Preprocessor.coverage 可观）
+                coverage = SourceCoverage(name=source.name, path=path, status=STATUS_OK)
+        self.coverage = coverage
 
-        path = coverage.path
+        if path is None:
+            return  # 缺日志不产事件，覆盖情况已在 reader.coverage 里
         fmt = source.fmt or "syslog"
         parser = get_parser(fmt) if not is_w3c(fmt) else None
         w3c = W3CParser(default_unit=source.name) if is_w3c(fmt) else None
@@ -102,6 +119,13 @@ class Preprocessor:
             return w3c.feed(text, now=self.now) if w3c is not None else parser(text, now=self.now)  # type: ignore[misc]
 
         for lineno, text in reader.iter_lines(path):
+            # 两个计数器不是一回事，别混：
+            #   coverage.lines —— **物理行数**（报告「数据源覆盖」里那一列，衡量"读了多少"）
+            #   self.stats.lines —— 预处理看到的行数（含空行/注释/解析失败）
+            #   len(events) —— 事件数（多行合并后会**少于**物理行数）
+            # 三者都有人用：C 的报告按 coverage.lines 显示读到的行数，checker 按事件数判定。
+            if coverage is not None:
+                coverage.lines += 1
             self.stats.lines += 1
             if not text.strip():
                 self.stats.skipped_blank += 1

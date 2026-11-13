@@ -308,13 +308,16 @@ def test_statistics_shape(config_factory):
     assert stats["excluded"] == 1
 
 
+#: 注意：这里**故意用一个不存在于代码里的 checker 名**。
+#: 早先用的是 `suid_scan` —— 它在 M6 已实现，于是这条用例变成了"已实现的 checker
+#: 必须被报未实现"，属于测试自身过期。要测"未实现要出声"，就得用真不存在的名字。
 UNIMPLEMENTED_CHECKER = """
 schema: rule.v1
 rules:
-  - id: suid_unexpected
-    name: 基线外 SUID
+  - id: not_implemented_rule
+    name: 尚未实现的检查项
     level: high
-    checker: suid_scan
+    checker: not_implemented_checker
     params: {}
 """
 
@@ -326,10 +329,10 @@ def test_unimplemented_checker_warns(config_factory):
     与"配置写错键名静默失效"是同一类危险。
     """
     rules = _load(config_factory, {"builtin.yaml": UNIMPLEMENTED_CHECKER})
-    hit = [w for w in rules.warnings if "suid_scan" in w]
+    hit = [w for w in rules.warnings if "not_implemented_checker" in w]
     assert hit, rules.warnings
     assert "尚未实现" in hit[0]
-    assert "suid_unexpected" in hit[0]
+    assert "not_implemented_rule" in hit[0]
 
 
 def test_unimplemented_checker_silent_when_disabled(config_factory):

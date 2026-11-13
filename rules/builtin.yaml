@@ -112,7 +112,7 @@ rules:
     checker: perm_scan
     params:
       paths: [/etc, /etc/ssh, /etc/cron.d, /etc/passwd, /etc/shadow, /root, /var/spool/cron]
-      max_mode: 0o755
+      max_mode: "0o755"
     description: 系统配置目录或凭据文件对所有用户可写
 
   - id: uid_zero_account
@@ -149,7 +149,7 @@ rules:
       paths: [/etc/crontab, /etc/cron.d, /var/spool/cron]
       patterns:
         - 'curl\s+.*\|\s*(ba)?sh'    # 下载即执行
-        - 'wget\s+.*-O\s*-\s*\|'
+        - 'wget\s+.*\|\s*(ba)?sh'
         - '/dev/tcp/'
         - 'base64\s+-d'
     description: 定时任务中出现反弹 shell、远程下载执行或编码载荷

@@ -93,6 +93,24 @@ def _detect_compression(head: bytes) -> str | None:
     return None
 
 
+#: 当前平台是否提供真正的 POSIX 权限位。
+#:
+#: Windows 的 ``st_mode`` 是**合成值**：能写就报 ``0o666``（目录 ``0o777``），
+#: 只有只读位是真的。把它当真值用的后果是灾难性的 ——
+#: ``perm_scan`` 会把**每一个文件**都判成"对所有用户可写"、
+#: C 的样例报告里就因此多了三条假告警（``/etc/passwd`` 0o666、``/etc/shadow`` 0o666、
+#: ``/etc`` 0o777）。这些不是漏洞，是平台差异。
+#:
+#: 所以非 POSIX 平台上 ``mode`` 一律返回 ``0`` = **未知**，
+#: 由 checker 走"判不了"的 INFO 通道，而不是编一个 HIGH 出来。
+_POSIX_PERMISSION_BITS = os.name != "nt"
+
+
+def _platform_mode(st_mode: int) -> int:
+    """返回可信的权限位；当前平台不提供则返回 0（未知）。"""
+    return st_mode if _POSIX_PERMISSION_BITS else 0
+
+
 class FileReader:
     """读真实文件系统。
 
@@ -155,7 +173,7 @@ class FileReader:
             size=st.st_size,
             mtime=st.st_mtime,
             inode=getattr(st, "st_ino", 0),
-            mode=st.st_mode,
+            mode=_platform_mode(st.st_mode),
         )
 
     def read_bytes(self, path: str) -> bytes:

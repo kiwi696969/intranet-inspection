@@ -126,10 +126,11 @@ def test_max_workers_is_honoured(tmp_path, make_reader):
 
 
 def test_unimplemented_checker_lands_in_failure_list(tmp_path, make_reader):
-    rules = _rules(extra=[make_rule("suid_unexpected", "suid_scan", level="high")])
+    # 用真不存在的 checker 名：`suid_scan` 在 M6 已实现，拿它测"未实现"会失效
+    rules = _rules(extra=[make_rule("not_implemented_rule", "not_implemented_checker", level="high")])
     engine, _, _ = _engine(tmp_path, make_reader, files={}, rules=rules)
     result = engine.run()
-    assert [t.rule_id for t in result.failed_tasks] == ["suid_unexpected"]
+    assert [t.rule_id for t in result.failed_tasks] == ["not_implemented_rule"]
     assert result.unimplemented_tasks[0].status == task_mod.STATUS_UNIMPLEMENTED
 
 

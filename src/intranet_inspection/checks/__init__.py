@@ -15,11 +15,27 @@ from __future__ import annotations
 import importlib
 import pkgutil
 
-for _finder, _name, _ispkg in pkgutil.iter_modules(__path__):
-    if _name.startswith("_"):
-        continue
-    importlib.import_module(f"{__name__}.{_name}")
+from .. import registry
 
-del _finder, _name, _ispkg, importlib, pkgutil
 
-__all__: list[str] = []
+def load_all() -> list[str]:
+    """导入本包下所有 checker 模块，返回被导入的模块名（幂等）。"""
+    loaded: list[str] = []
+    for _finder, name, _ispkg in pkgutil.iter_modules(__path__):
+        if name.startswith("_"):
+            continue
+        importlib.import_module(f"{__name__}.{name}")
+        loaded.append(name)
+    return loaded
+
+
+def checker_ids() -> list[str]:
+    """当前已注册的 checker 规范 id（不含别名）。"""
+    return registry.ids()
+
+
+# 导入即注册 —— 让 `import intranet_inspection.checks` 之后 registry 一定非空
+load_all()
+
+__all__ = ["load_all", "checker_ids"]
+

@@ -182,19 +182,3 @@ def test_source_mismatch_is_loud_not_silent():
 def test_empty_event_preset_does_not_raise():
     """一份日志都没读到（例如权限不足）时不该报错，那是 missing 不是 misconfig。"""
     assert SshBruteForce(SshBruteForceParams(source="auth")).run(_ctx([])) == []
-
-
-def test_source_mismatch_is_loud_not_silent():
-    """配置里 `source` 写错时必须报错，不能静默返回 0 条。
-
-    静默 0 条会让"巡检 0 条高危"变成假阴性 —— 这是这个系统最危险的失败模式，
-    比抛异常严重得多（异常至少会被看见）。
-    """
-    events = _events("auth_ubuntu24.log", name="auth_log")  # 事件挂在 auth_log 上
-    with pytest.raises(KeyError, match="source"):
-        SshBruteForce(SshBruteForceParams(source="auth")).run(_ctx(events))
-
-
-def test_empty_event_preset_does_not_raise():
-    """一份日志都没读到（例如权限不足）时不该报错，那是 missing 不是 misconfig。"""
-    assert SshBruteForce(SshBruteForceParams(source="auth")).run(_ctx([])) == []

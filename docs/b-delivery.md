@@ -31,7 +31,11 @@
 | 15 | **打包脚本** | `scripts/package.py` | 按规则排除 `__pycache__` / `.pytest_cache` / 运行期产物，打完复检；`python scripts/package.py -o ../../xxx.zip` |
 | 16 | **M4 检查项（日志/Web）** | `checks/log_rules.py`（`ssh_brute_force` / `log_pattern`）、`checks/web_rules.py`（`web_scan_detect` / `web_injection` / `web_login_bruteforce`）、`checks/_common.py` | 6 条规则全绿，样本逐条对上 |
 | 17 | **快照与回放（M5）** | `reader/snapshot.py`（`create_snapshot` / `SnapshotReader` / `SnapshotManifest`） | 契约 §三 的第二个 Reader 实现；回放结论与首轮逐条一致 |
-| 18 | 本文档 | `docs/b-delivery.md` | 变更说明 + 验收自测 |
+| 18 | **M6 五个检查项** | `checks/fs_meta.py`（`suid_scan` / `perm_scan`）、`checks/account_audit.py`（`passwd_audit`）、`checks/config_audit.py`、`checks/cron_scan.py` | 补齐契约 §六 归 B 的最后 5 个 checker；12 条规则全部装配通过 |
+| 19 | **注册表别名机制** | `registry.py`（`aliases` / `canonical` / `has`） | `hash_check` → `file_integrity` 的实现名解耦，不靠改名 |
+| 20 | 包入口自动发现 | `checks/__init__.py`（`pkgutil` + 导入即注册）、`cli.py` 显式导入 | 冷启动 `registry` 不再为空 |
+| 21 | 快照清单 v2 | `reader/snapshot.py`（条目增加 `mode`、`SnapshotFileMissing`） | 回放能还原权限位；旧清单按"未知"处理而不是"全部合规" |
+| 22 | 本文档 | `docs/b-delivery.md` | 变更说明 + 验收自测 |
 
 模块结构：
 
@@ -557,6 +561,362 @@ snapshots/20261108-160000/
 
 ---
 
+### 4.13 M6：补齐 5 个检查项 + 修掉 3 个装配级缺陷（11-09）
+
+基线 = A 的 `intranet-inspection-v2.0.1-a-review.zip`（336 passed），
+新增后 **452 passed**，`tools/verify_rules.py` 从「6 条未实现」变成 **12 条全 `[ok]`**。
+
+#### 4.13.1 五个检查项
+
+| checker | 对应规则 | 判定要点 | 用例数 |
+|---|---|---|---|
+| `suid_scan` | `suid_unexpected` | SUID/SGID 位 + 基线清单；`/tmp`、`/var/tmp`、`/dev/shm` 下出现任何 SUID 直接 high | 16 |
+| `perm_scan` | `world_writable_sensitive` | 只比 `0o777` 段（粘滞位不参与），目录自身与直接子文件都判 | 16 |
+| `passwd_audit` | `uid_zero_account` | 非白名单 UID 0 / 空口令 / 可登录系统账号 | 19 |
+| `config_audit` | `sshd_weak_config` | **first obtained value wins**（首次出现生效），`Match` 块不参与判定 | 20 |
+| `cron_scan` | `cron_suspicious` | 下载即执行 / 反弹 shell / 编码载荷；注释行与 `NAME=value` 跳过 | 17 |
+
+三处刻意设计，都是为了不产生"看起来很干净的假阴性"：
+
+1. **`mode == 0` 一律当"未知"**，产出一条 INFO 说明"有 N 个路径判不了"，而不是静默通过
+2. **读不到 `/etc/shadow` 出 INFO**，不让报告里的"无空口令"变成谎言
+3. **`sshd_config` 按 OpenSSH 真实语义取第一个值**，否则"发行版默认 + 运维追加行"会被反向误判
+
+#### 4.13.2 `hash_check` ↔ `file_integrity`：第 6 个"未实现"其实是名字对不上
+
+`rules/builtin.yaml` 的 `file_integrity` 规则写的是 `checker: hash_check`，
+而实现类注册成 `file_integrity` —— `registry.get("hash_check")` 必然 `KeyError`，
+`verify_rules.py` 把它列成"未实现"。实现一直在，只是取不到。
+
+修法：注册表加**别名**机制（`register()` 读类上的 `aliases`，`get()` / `select()` 按别名解析），
+`FileIntegrity.aliases = ("hash_check",)`。与 `sql_injection` / `web_injection` 同一原则：
+**checker 名是装配细节，`rule_id` 才是对外身份**。`ids()` 不返回别名，报告里不会出现两个名字。
+
+#### 4.13.3 `checks/__init__.py` 空包 → 冷启动注册表为空
+
+A 在评审里指出过。现在包入口用 `pkgutil` 遍历并 import 子模块（`_` 开头跳过），
+**导入即注册**；`cli.py` 的 `checkers` 命令改成显式 `from . import checks`，
+不再依赖 `cli_baseline` 间接导入的巧合。
+
+补的用例特意用**子进程**验证冷启动 —— 在本进程里 reload 测不出来（子模块已缓存，
+`@register` 不会重跑）。同时加了一条"规则里每个 `checker:` 都必须能在注册表里解析"的用例，
+这条正是当初能拦住 `hash_check` 缺失的那道网。
+
+#### 4.13.4 快照回放必须还原权限位（否则 M5 会静默漏报）
+
+`SnapshotReader.stat()` 原来硬编码 `mode=0o644`。后果不是报错，而是
+**`suid_scan` / `perm_scan` 在回放场景下一律判成"全部合规"**。
+
+- 清单格式升到 **v2**，条目增加 `mode`；读 v1 旧清单仍兼容，此时 `mode=0` = 未知
+- 新增 `SnapshotFileMissing(SnapshotError, FileNotFoundError)`：区分"快照里没这个文件"
+  与"快照损坏"。前者是正常情况（checker 会 stat 未采集的目录），不能当完整性错误往上抛
+
+#### 4.13.5 `verify_rules.py` 抓到的两个真问题
+
+| 问题 | 现象 | 修法 |
+|---|---|---|
+| `ignore_mtime` 键不被 `FileIntegrityParams` 接收 | 引擎按 dataclass 注入，多写的键**静默丢弃** → 配置看着生效、实际没生效 | 加字段并真的实现：内容未变但 mtime 变化记为 **INFO**（不是告警，避免 touch/重装刷屏）；`DiffResult` 增加 `touched` 列 |
+| `max_mode: 0o755` 在 PyYAML 下是**字符串** | `"0o755" & 0o777` 直接 `TypeError`，`perm_scan` 一跑就崩 | 新增 `coerce_mode()`：字符串按八进制解析；整数在 `0o777`–`0o7777` 之间**报错要求写清楚**，不猜（猜错会让策略静默变松/变紧） |
+
+另修：`ReaderError` 不是 `OSError` 子类，一个不存在的扫描根（最小化安装常没有
+`/usr/local/bin`）会让整轮巡检中断。现在 `checks/_common.py` 统一导出 `READ_ERRORS`。
+
+#### 4.13.6 遗留（如实列出）
+
+1. **`wget ... | sh` 抓不到**：builtin 的 `wget\s+.*-O\s*-\s*\|` 里 `.*` 会把 URL 吃掉。
+   已用一条测试**锁住这个缺口**，规则修好后该测试会失败提醒同步更新。规则归 A 主，未擅自改。
+2. **`/etc` 下子目录不递归**：`Reader.glob` 只返回文件，目录不进结果。规则里该扫的目录都是显式列出的；
+   真要深扫需加 `recursive=True`，代价是 `/usr` 几十万次 `stat`。
+3. **靶场多节点仍未实测**：以上结论全部来自内存夹具与单机。
+4. **换行符已统一为 LF**：A 的 v2.0.1 包里 15 个文本文件是 CRLF（Windows 文本模式写出来的），
+   与 `.gitattributes` 的 `eol=lf` 不一致。本轮把 24 个文本文件归一到 LF，
+   **样本日志（`tests/fixtures/**/*.log`）一个字节都没动** —— 它们是逐字节比对的证据。
+   归一后 452 passed 复跑通过。
+
+---
+
+### 4.14 从 C 的样例报告里反查出的两个真 bug（11-12）
+
+C 的 `C-样例报告-20261112` 里有一条**不该出现**的告警：`sudo_failure` 以「共 3 条命中」上榜，
+而规则阈值是 5。顺着查下去，`log_pattern` 有两处缺陷。
+
+#### 4.14.1 `threshold` 从来没被求值（严重）
+
+```python
+# 错：group_by 为空就直接短路，阈值根本没走到
+if not p.group_by or p.threshold <= 1:
+    return [命中即报的一条]
+```
+
+`builtin.yaml` 里 `sudo_failure` 只配了 `threshold: 5` / `window_minutes: 10`，
+**没有 `group_by`** —— 于是永远走"命中即报"，3 次失败照样报。
+
+修法：聚合条件是「**配了 group_by**」或「**配了阈值**」，任一成立就不该命中即报：
+
+```python
+aggregate = bool(p.group_by) or p.threshold > 1
+```
+
+不分组时把全部命中算一个桶（这是合法配置：只关心"窗口内总共多少次"），
+`subject` 取事件主机名，`detail` 里注明「分组维度 不分组」。
+
+**为什么原有测试没抓到**：测试里给 `sudo_failure` 手写了 `group_by="user"`，
+而真实 yaml 里没有这个键 —— 测试与配置一起跑在错误的前提上。
+现在补了直接读 `rules/builtin.yaml` 拿参数来驱动的用例（6 条），配置再变测试会跟着变。
+
+#### 4.14.2 `group_by: ip` 取不到值 → subject 回落成主机名
+
+字段字典定的键是 `src_ip`，yaml 写的是 `group_by: ip`，`fields.get("ip")` 恒为 `None`
+→ subject 回落 `hits[0].host`。两个后果，正是我在给 A 的留言里警告过的那类：
+
+- 报告里的"对象"变成 `lab-ubuntu`（不可行动），而不是来源 IP
+- **同一台机器上来自不同 IP 的两次 root 登录会撞成一条指纹** → 第二次被去重吞掉（漏报）
+
+修法：加 `_GROUP_ALIASES`（`ip→src_ip`、`account→user`、`uri→path`、`code→status` …）
+与 `_field_of()` 按别名取值。回归用例验证：两个来源 IP 必须是两条、指纹不同。
+
+#### 4.14.3 证据里的路径反斜杠
+
+C 的报告里同时出现 `var/demo/target/etc/passwd` 与
+`var\demo\target\etc\ssh\sshd_config:2` —— 前者来自 `reader.glob()`（已 `as_posix`），
+后者是配置原样透传。指纹层有 `_normalize_path` 兜着，但**报告上看着就是不一致**，
+复制到 Linux 复现还会失败。现在 `fs_meta` / `config_audit` / `account_audit`
+在发证据时统一正斜杠（读取仍用原值）。
+
+#### 4.14.4 顺手加的三道防线
+
+| 措施 | 作用 |
+|---|---|
+| `tests/test_checks_registry.py::test_no_rule_param_key_is_silently_dropped` | 遍历全部 12 条规则，任何 params 键不被 dataclass 接收即失败（`ignore_mtime` 那类问题不会再漏） |
+| 同文件 `test_every_enabled_rule_points_at_a_callable_checker` | 启用的规则必须能无参实例化 |
+| `docs/checker-integration.md` | 给引擎的装配说明：`build_checker` 写法、`ctx.extras` 五个键的语义、并发切分、异常与超时口径、性能特征、接线自检清单 |
+
+**当前全量 690 passed**；`verify_rules.py` 里 `sudo_failure` 从「命中 1 条」变为「命中 0 条」，
+这才是阈值 5 该有的结论。
+
+> 给 A 的一条建议：`verify_rules.py` 的 `[ok]` 只证明"checker 跑起来了"，
+> **不证明结论正确**（`sudo_failure` 就是这么被标成 ok 的）。
+> 建议给该工具加一列"期望命中数"，由规则声明（如 `expect_hits: 0`），
+> 让它同时守住"该报的报、该静默的静默"。
+
+---
+
+### 4.15 数据源覆盖的「行数」恒为 0（C 提的第 1 条，已合）
+
+C 在 `C-交付说明（M3-M5）v1.0` 第八节列的第一条就是它：
+`preprocess/pipeline.py` 那行 `coverage.lines += 1`，建议直接合入，并可加断言。
+核实结论：**必须合，我这边确实是 0**。
+
+```
+修前：auth ✓ tests\fixtures\logs\auth_ubuntu24.log 0 行
+修后：auth ✓ tests/fixtures/logs/auth_ubuntu24.log 27 行
+```
+
+根因：`iter_events()` 走的是 `reader.track_source()` 拿路径 + 自己 `iter_lines`，
+而 `coverage.lines` 只在 `FileReader.read_source()` 那条路上累加 —— 走预处理的源永远是 0。
+报告里"读到了这个日志源"配"0 行"，等于自相矛盾，而且比缺失更危险：
+看起来是读到了（`✓`），实际会让人以为文件是空的。
+
+**顺手把三个计数器分清**（这块最容易混）：
+
+| 计数器 | 含义 | 谁用 |
+|---|---|---|
+| `coverage.lines` | **物理行数**（含空行/注释/解析失败行） | 报告「数据源覆盖」的"行数"列 |
+| `stats.lines` | 预处理实际处理的行数 | 诊断输出 |
+| `len(events)` | 事件数（多行合并后**少于**物理行数） | 所有 checker 的判定 |
+
+多行样本上三者不等是正常的：`app_multiline.log` 物理 12 行 → 5 个事件。
+补了三条用例锁住这个口径（其中一条专门断言"物理行数 ≠ 事件数"，
+防止以后有人把 `coverage.lines` 改成事件计数）。
+
+同时把 `SourceCoverage.format_line()` 的路径统一成正斜杠 ——
+修前报告里会出现 `tests\fixtures\logs\auth_ubuntu24.log` 这种混合风格。
+
+#### 4.15.1 自查：新增用例时我自己制造了一段重复
+
+加这三条用例时，同一个块被写进了文件两次（`check_tests_unique.py` 立刻报红：
+三个同名函数后者覆盖前者）。已删除重复段，现在 **409 个用例定义、无重名**。
+这正是 A 在 v2.0.1 评审里给我提的那类问题，说明**这个工具留在 CI 里是对的**。
+
+---
+
+### 4.16 Windows 的伪权限位：`perm_scan` 会把每个文件都判成"全部可写"（11-12）
+
+C 的样例报告里有**三条"权限过宽"的高危**：
+
+```
+world_writable_sensitive · var/demo/target/etc/passwd（0o666）
+world_writable_sensitive · var/demo/target/etc/shadow（0o666）
+world_writable_sensitive · var/demo/target/etc（0o777）
+```
+
+查下来这三条**不是漏洞，是平台差异**。Windows 的 `st_mode` 是合成值：
+
+```
+文件：0o100666（能写就是 rw-rw-rw-）
+目录：0o40777 （恒为 rwxrwxrwx）
+只读位是真的，其余全是编的
+```
+
+也就是说在 Windows 上**任何一个可写文件都会被判成"对所有用户可写"** ——
+这个结论对整台机器成立，没有任何区分度，属于纯噪声。
+
+修法：`FileReader.stat()` 在非 POSIX 平台上返回 `mode=0`（未知），
+由 `suid_scan` / `perm_scan` 走既有"判不了"的 INFO 通道：
+
+```python
+_POSIX_PERMISSION_BITS = os.name != "nt"
+def _platform_mode(st_mode: int) -> int:
+    return st_mode if _POSIX_PERMISSION_BITS else 0
+```
+
+**这条不是"在 Windows 上功能降级"，而是"不编造证据"**：Windows 的访问控制是 ACL，
+不是 POSIX 权限位，用 `0o666` 冒充 `rwx` 得出的任何结论都站不住。真要验收权限项，
+在 Linux 靶机上跑。
+
+连带影响：快照在 Windows 上采集时 `mode` 记 0，回放到 Linux 也如实标"未知" ——
+而不是把一个假的 0o666 带过去。三条用例锁住这个行为
+（含一条"同一文件在 Windows 上必须出 INFO、不能出 HIGH"的断言）。
+
+---
+
+### 4.17 合并到 A 的主干 `intranet-inspection-A-M3M4-v1`（11-12 晚）
+
+今天 A 上传了 `intranet-inspection-A-M3M4-v1`（**576 passed**，含 `engine/` 全套：
+`runner` / `task` / `state` / `checkpoint` / `coverage` / `params`，以及 `config/` 五件套）。
+这才是真正的主线，我这一版是**在它之上合并**的，不再是我自己的骨架上叠。
+
+**合并结果：690 passed**（A 576 + B 的 5 个 checker 与相关修复 − 合并时删掉的过期用例），
+`tools/verify_rules.py` **12 条规则全 `[ok]`**，`tools/check_tests_unique.py`
+618 个用例定义无重名，`check_compliance.py` 自检通过。
+
+#### 4.17.1 直接合入的部分
+
+| 文件 | 说明 |
+|---|---|
+| `checks/{fs_meta,account_audit,config_audit,cron_scan}.py` | 5 个新 checker，新增文件无冲突 |
+| `checks/log_rules.py` | `threshold` 求值修复 + `_GROUP_ALIASES`（`ip→src_ip`）+ 更可读的标题 |
+| `reader/{file_reader,snapshot,sources}.py` | `_platform_mode`（非 POSIX 返回未知）、快照清单 v2 的 `mode` + `SnapshotFileMissing`、覆盖行路径正斜杠 |
+| `reader/__init__.py` | 导出 `SnapshotFileMissing` |
+| `registry.py` | 别名机制（`aliases` / `canonical` / `has`） |
+| `preprocess/pipeline.py` | `coverage.lines` 累加 |
+| `docs/checker-integration.md` | 给引擎的装配说明 |
+| 7 个测试文件 | 5 个 checker 的用例 + 注册表 + 快照权限位 |
+
+#### 4.17.2 需要手工合并的（改动都在两侧）
+
+| 文件 | A 的改动 | 我的改动 | 处理 |
+|---|---|---|---|
+| `checks/_common.py` | `events_by_source` 增量索引 | `READ_ERRORS` 统一异常元组 | 保留两侧 |
+| `checks/baseline.py` | `progress` 断点续检 | `touched` 列 + `ignore_mtime`/`mtime_tolerance` | 保留两侧 |
+| `checks/file_integrity.py` | `_roots()` 从 `targets.baseline_paths` 兜底、`hash_progress` | `aliases` / `rule_id` / `ignore_mtime` 与 INFO 告警 | 保留两侧 |
+| `checks/__init__.py` | `pkgutil` 导入即注册 | `load_all()` / `checker_ids()` | 用他的实现 + 补两个函数 |
+| `cli.py` | `config` / `report` / `run` 等命令 | `checkers` 输出补一行总数 | 补一行 |
+| `tests/conftest.py` | `FakeReader` 稳定 stat + `events_by_source` | `modes` / `read_bytes` / 目录 exists | 在**他那版**上加参数 |
+
+#### 4.17.3 合并时发现的三处「他的主干里已过期的东西」
+
+1. **测试重名又回来了**：`tests/test_checks_log_rules.py` 有两个函数重复、
+   `tests/test_fingerprint_stability.py` 有 6 个函数重复 —— 正是他在 v2.0.1 评审里
+   修过的那两处。他 M3M4 分支早于那次修复（或合并时带了回来）。
+   而且重复的两份里，**第一份的 `backslash` 用例不是 raw 字符串**
+   （`r"C:/log/auth.log:12"`，`\a` 被吞），断言恒真 —— 保留第二份才是对的。
+   已按他当时的结论处理（删前留后）。
+
+2. **`suid_scan` 被当成"未实现"的样例**：`tests/test_config_rules.py` 与
+   `tests/test_engine_runner.py` 各有一条用例拿 `suid_scan` 演示"checker 未实现"。
+   M6 补上之后这两条变成"已实现的 checker 必须被报未实现"。已改用
+   `not_implemented_checker` 这个永不存在的名字 —— 测的是机制，不该绑定具体实现。
+
+3. **`tools/verify_rules.py` 的装配路径落后了**：它自己拼 params、不注入 `rule_id`，
+   于是 `ssh_root_login` 会显示 `rule_id=['log_pattern']`（工具失真，不是规则错）。
+   已改成与引擎同口径：注入 `rule_id` / `level`，且**按 dataclass 字段过滤**
+   （引擎 `build_params` 就是这么做——不吃 `level` 的 checker 静默跳过该键）。
+
+#### 4.17.4 一条值得记的设计缺口（给 A / C 看）
+
+引擎注入 `level` 时按字段过滤，所以 `suid_scan` / `perm_scan` / `passwd_audit` /
+`config_audit` / `cron_scan` / `file_integrity` 这 6 个 checker **收不到规则的 `level`**——
+它们的等级目前完全由代码决定（如 SUID=high、SGID=medium、新增文件=medium）。
+也就是说**站点把某条规则的 `level` 改成 low 不会生效**，而且不会报错。
+
+两种收敛方式，我倾向前者，但归 A 定：
+- 给这 6 个 params 加 `level` 字段并让它覆盖 Finding 等级（各 checker 内部已有明确的
+  分级依据，只需在构造 Finding 时以 `p.level` 优先）
+- 或明确「这 6 条的等级不接受配置」，由 C 的 `severity.py` 在流水线层统一覆盖
+
+---
+
+### 4.18 同步 A 的 `1080733` 规则改动 + 交付 `expect_hits` 的判定依据（11-12 23:00）
+
+合并包 `-v2`（**690 passed**）相对 `-v1` 只有三处差异，都跟 A 当晚的 `1080733` 有关。
+
+#### 4.18.1 同步了两处已定的规则改动
+
+| 项 | 改前 | 改后 | 依据 |
+|---|---|---|---|
+| `cron_suspicious` 的 wget 模式 | `wget\s+.*-O\s*-\s*\|` | `wget\s+.*\|\s*(ba)?sh` | 原式 `.*` 会把 URL 吃掉，`wget -q -O - http://x \| sh` 不命中 |
+| `world_writable_sensitive` 的 `max_mode` | `0o755`（YAML 1.1 解析成字符串） | `"0o755"`（带引号） | 带引号是 YAML 1.1 与 1.2 都等于八进制的唯一写法 |
+
+**wget 这条有个连带值得记**：我原来写过一条
+`test_builtin_wget_pattern_misses_url_between`，**故意断言"抓不到"**来锁住缺口。
+A 修完规则后它立刻红了 —— 这正是它的设计意图（规则修好就报警提醒同步）。
+现在已改为 `test_builtin_wget_pattern_catches_url_between`，断言命中。
+
+#### 4.18.2 顺带修掉一处「测试手抄配置」
+
+改这条用例时发现 `tests/test_checks_cron_scan.py` 里**手抄了一份 `PATTERNS` 列表**
+跟 `rules/builtin.yaml` 并行维护 —— A 改了 yaml，这份没跟着变，于是测试和配置各测各的。
+
+这和 `sudo_failure` 的 `group_by` 脱节是同一个病。已改成从 `builtin.yaml` 读：
+
+```python
+def _cron_patterns() -> list[str]:
+    rule = next(r for r in yaml.safe_load(RULES)["rules"] if r["id"] == "cron_suspicious")
+    return list(rule["params"]["patterns"])
+```
+
+#### 4.18.3 `track_source` 的结论与降级实现（答复 A 的 v1.3 提案）
+
+结论：**不进契约**。理由两条：协议要窄（同 `read_bytes`）；`track_source` 返回的
+`SourceCoverage` 是实现层数据类，进契约等于把实现类型写进契约层。
+
+`iter_events` 已改成可降级：
+
+```python
+tracker = getattr(reader, "track_source", None)
+if callable(tracker):
+    coverage = tracker(source); path = coverage.path
+else:
+    path = resolve_candidates(source.candidates, reader.exists)   # 契约内的方法
+    if path: coverage = SourceCoverage(...)                       # 自行记账，行数照统计
+```
+
+补了 `_MinimalReader`（**只实现契约 5 个方法、故意没有 `track_source`/`coverage`**）
+两条用例，断言 27 行样本仍能解出 27 个事件、候选全缺时安静返回空。
+
+#### 4.18.4 给 A 填 `expect_hits` 的判定依据（12 条实际命中数）
+
+| 规则 | 命中 | 建议 |
+|---|---|---|
+| `ssh_brute_force` / `ssh_root_login` / `sudo_failure` | 1 / 1 / 0 | 可钉 |
+| `web_scan_detect` / `sql_injection` / `web_login_bruteforce` | 1 / 1 / 1 | 可钉 |
+| `sshd_weak_config` | 1 | 可钉 |
+| `suid_unexpected` | 1 | 建议 `None` |
+| `file_integrity` | 0 | **必须 `None`** |
+| `world_writable_sensitive` / `uid_zero_account` / `cron_suspicious` | 0 / 0 / 0 | 建议 `None` |
+
+**为什么分两类**：日志类 6 条的输入是逐字节固定的 fixture，命中数稳定，填了就是有效守门；
+文件/配置类 6 条的输入是靶场目录 —— `suid_unexpected` 的 1 只因为 fixture 里放了 SUID 样本，
+`world_writable_sensitive` 的 0 只因为**在 Windows 上 `mode` 恒未知、它只出一条 INFO**。
+把这些 0 写进 `expect_hits`，等于把"样本没准备"固定成"永远应该没结果"，以后补了样本或靶机真出问题，
+自检反而红。
+
+`file_integrity` 的 `0` 尤其不能填：**没配基线时它也是 0 条**，与"文件确实没被改"外观完全相同。
+要守它，正确做法是断言「有基线时命中数 = 基线差异数」，不是 `expect_hits`。
+
+---
+
 ## 五、需要其他成员确认的点
 
 | 编号 | 事项 | 找谁 | 我的建议 |
@@ -631,6 +991,11 @@ M3 之后，B 的产出已经能被上下游直接消费。三个对接面各自
 | 11 | **指纹算法口径**（A 已认可 stable_token 方向，待写入契约） | A（契约层终审） | A 那版有个前置问题：`Finding` 目前**没有 `host` 字段**，要么给 Finding 加字段（契约变更，需评审），要么 `host` 取不到。另外完全丢证据会让"同 subject 不同证据"撞指纹（如 `subject` 是主机名时，两个不同攻击源会合成一条 → 漏报）。建议用我的 `stable_token`（保留去行号路径 + config_ref），两者在 M4 的 6 条规则上等价但更安全。**这是契约 `models.py` 的改动，需 A 终审后合并。** |
 | 12 | `cli.py` 里加了一行 `app.add_typer(baseline_app, name="baseline")` 与一个 import | A | `cli.py` 属契约层。命令实现在独立模块 `cli_baseline.py`，所以你如果不想动 `cli.py`，把这两行挪到你的注册处即可，逻辑不用改 |
 
+| 13 | **`registry.py` 加别名机制**（A 终审） | A | `registry.py` 属契约层。改了三处：`register()` 读 `aliases`、`get()` 按别名回落、新增 `canonical()` / `has()`；`ids()` **不返回别名**。动机：`rules/builtin.yaml` 写 `checker: hash_check`、实现类叫 `file_integrity`，不改规则也不改实现名就能装配上。与 `sql_injection`/`web_injection` 同一原则 |
+| 14 | `cli.py` 的 `checkers` 命令显式 `from . import checks` | A | 只是把"碰巧能跑"（靠 `cli_baseline` 间接导入）改成显式，逻辑与输出格式未变，仅多打一行"共 N 个检查项" |
+| 15 | **`wget ... \| sh` 规则抓不到** | A | `wget\s+.*-O\s*-\s*\|` 里的 `.*` 会把 URL 吃掉，`wget -q -O - http://x \| sh` 不命中。建议改成 `wget\s+.*\|\s*(ba)?sh`。**我没擅自改规则**，只用一条测试锁住了缺口 |
+| 16 | `ignore_mtime` 的真实语义 | A / C | 已实现为"内容未变、mtime 变了"→ **INFO**（不是告警）。若 C 的报告模板不想要这类条目，把它留在 INFO 里过滤即可，不需要改代码 |
+| 17 | `8.1.4.7 数据完整性` 仍未覆盖 | C | 已确认是 C 的有意口径（基线只含系统关键文件，不含业务数据），不是漏配。若 `targets.baseline_paths` 后续纳入业务数据文件，`file_integrity` 的 clauses 要同时挂 8.1.4.7 |
 ---
 
 ## 七、下一阶段（M4/M5）

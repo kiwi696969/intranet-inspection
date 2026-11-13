@@ -22,21 +22,35 @@ from .baseline import Baseline, DiffResult, build_baseline, diff_baseline
 class FileIntegrityParams:
     """对应 ``rules[].params``。字段名与 YAML 保持一致，便于 A 的配置层直接注入。"""
 
+    #: 规则身份。``rules/builtin.yaml`` 里这条规则的 ``params.rule_id`` 是 ``file_integrity``，
+    #: 而 ``rules[].checker`` 写的是 ``hash_check``（见类上的 aliases）。
+    #: Finding 对外只认规则 id，所以这里默认就填规则名，不回落 checker 名。
+    rule_id: str = "file_integrity"
     roots: Sequence[str] = field(default_factory=list)
     whitelist: Sequence[str] = field(default_factory=list)
     report_added: bool = True
     report_deleted: bool = True
     report_modified: bool = True
     algorithm: str = "sha256"
+    #: ``False`` = 也看 mtime（内容未变但被动过）。命中的记为 **INFO**，不是告警：
+    #: mtime 变化可能只是 touch / 包管理器重装 / 备份还原，按篡改报会淹没真问题。
+    ignore_mtime: bool = False
 
 
 @register
 class FileIntegrity:
     id = "file_integrity"
+    #: ``rules/builtin.yaml`` 的 ``file_integrity`` 规则写的是 ``checker: hash_check``。
+    #: 别名让引擎按规则取类能取到，而 Finding 里的 rule_id 仍是 ``file_integrity``。
+    aliases = ("hash_check",)
     requires = ["files:baseline"]
 
     def __init__(self, params: FileIntegrityParams | None = None) -> None:
         self.params = params or FileIntegrityParams()
+
+    @property
+    def rule_id(self) -> str:
+        return self.params.rule_id or self.id
 
     # ------------------------------------------------------------------ 入口
 
@@ -52,6 +66,7 @@ class FileIntegrity:
             self._roots(ctx) or None,
             whitelist=self._whitelist(ctx),
             progress=progress,
+            ignore_mtime=self.params.ignore_mtime,
         )
         return self.findings_for(diff)
 
@@ -110,7 +125,7 @@ class FileIntegrity:
             for path, old, new in diff.modified:
                 findings.append(
                     Finding(
-                        rule_id=self.id,
+                        rule_id=self.rule_id,
                         level=Severity.HIGH,
                         title=f"关键文件内容被修改：{path}",
                         subject=path,
@@ -127,7 +142,7 @@ class FileIntegrity:
             for path, old in diff.deleted:
                 findings.append(
                     Finding(
-                        rule_id=self.id,
+                        rule_id=self.rule_id,
                         level=Severity.HIGH,
                         title=f"基线中的文件已消失：{path}",
                         subject=path,
@@ -144,7 +159,7 @@ class FileIntegrity:
             for path, digest in diff.added:
                 findings.append(
                     Finding(
-                        rule_id=self.id,
+                        rule_id=self.rule_id,
                         level=Severity.MEDIUM,
                         title=f"基线外新增文件：{path}",
                         subject=path,
@@ -156,5 +171,45 @@ class FileIntegrity:
                         detail="新增文件不在既有基线中；若为业务变更应加入白名单",
                     )
                 )
+
+        # 内容未变、mtime 变了。只做提示不做告警 —— 见 FileIntegrityParams.ignore_mtime
+        for path, old_mtime, new_mtime in diff.touched:
+            findings.append(
+                Finding(
+                    rule_id=self.rule_id,
+                    level=Severity.INFO,
+                    title=f"文件内容未变但 mtime 变化：{path}",
+                    subject=path,
+                    evidence=Evidence(
+                        locations=[path],
+                        reproduce=f"stat -c '%y %n' {path}",
+                        config_ref=f"mtime {old_mtime:.0f} -> {new_mtime:.0f}",
+                    ),
+                    detail=(
+                        "哈希与基线一致，仅修改时间不同。常见于 touch、包管理器重装、"
+                        "备份还原；若时间对不上任何变更记录，值得看一眼。"
+                    ),
+                )
+            )
+
+        # 内容未变、mtime 变了。只做提示不做告警 —— 见 FileIntegrityParams.ignore_mtime
+        for path, old_mtime, new_mtime in diff.touched:
+            findings.append(
+                Finding(
+                    rule_id=self.rule_id,
+                    level=Severity.INFO,
+                    title=f"文件内容未变但 mtime 变化：{path}",
+                    subject=path,
+                    evidence=Evidence(
+                        locations=[path],
+                        reproduce=f"stat -c '%y %n' {path}",
+                        config_ref=f"mtime {old_mtime:.0f} -> {new_mtime:.0f}",
+                    ),
+                    detail=(
+                        "哈希与基线一致，仅修改时间不同。常见于 touch、包管理器重装、"
+                        "备份还原；若时间对不上任何变更记录，值得看一眼。"
+                    ),
+                )
+            )
 
         return findings

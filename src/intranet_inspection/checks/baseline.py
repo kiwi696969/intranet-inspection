@@ -113,6 +113,11 @@ class DiffResult:
     deleted: list[tuple[str, str]] = field(default_factory=list)
     #: ``(路径, 旧哈希, 新哈希)``。
     modified: list[tuple[str, str, str]] = field(default_factory=list)
+    #: ``(路径, 旧 mtime, 新 mtime)``：**内容没变、只有 mtime 变了**。
+    #: 单独一列而不是并进 ``modified``：mtime 变化可能只是 touch / 包管理器重装 /
+    #: 备份还原，按"被篡改"报会淹没真告警。默认不采集（``ignore_mtime=True``），
+    #: 只有规则里显式写 ``ignore_mtime: false`` 才填。
+    touched: list[tuple[str, float, float]] = field(default_factory=list)
 
     @property
     def changed(self) -> bool:
@@ -253,11 +258,17 @@ def diff_baseline(
     *,
     whitelist: Sequence[str] = (),
     progress: object | None = None,
+    ignore_mtime: bool = True,
+    mtime_tolerance: float = 1.0,
 ) -> DiffResult:
     """当前状态 vs 基线，给出三态差异。白名单在这里生效。
 
     ``progress`` 语义同 :func:`build_baseline`：命中进度直接复用 digest，
     但**差异判定仍然每次重算** —— 基线可能在中途被 accept 更新过。
+
+    ``ignore_mtime=False`` 时额外统计"内容未变但 mtime 变了"的路径（``touched``）。
+    默认 ``True``：绝大多数场景 mtime 是噪声，且基线里的 mtime 是采集那一刻的值，
+    跨机恢复必然不一致，默认开着会全量误报。
     """
     roots = list(roots) if roots is not None else list(baseline.entries)
     current: dict[str, BaselineEntry] = {}
@@ -299,6 +310,13 @@ def diff_baseline(
             result.added.append((path, entry.digest))
         elif old.digest != entry.digest:
             result.modified.append((path, old.digest, entry.digest))
+        elif (
+            not ignore_mtime
+            and old.mtime > 0
+            and entry.mtime > 0
+            and abs(entry.mtime - old.mtime) > mtime_tolerance
+        ):
+            result.touched.append((path, old.mtime, entry.mtime))
 
     for path, entry in baseline.entries.items():
         if path in current or is_whitelisted(path, whitelist):
@@ -308,6 +326,7 @@ def diff_baseline(
     result.added.sort()
     result.deleted.sort()
     result.modified.sort()
+    result.touched.sort()
     return result
 
 

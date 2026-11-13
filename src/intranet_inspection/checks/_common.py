@@ -15,7 +15,15 @@ from typing import Any, Iterable, Sequence
 
 from ..models import Event
 from ..preprocess import Preprocessor
-from ..reader import LogSource
+from ..reader import LogSource, ReaderError
+
+#: 取数时"可预期"的失败：文件不存在 / 无权限 / 快照里没采到 / 快照清单查不到。
+#:
+#: ``ReaderError`` 不是 ``OSError`` 的旁支（它直接继承 ``Exception``），
+#: 快照的 ``SnapshotFileMissing`` 又同时是 ``SnapshotError`` 与 ``FileNotFoundError``。
+#: 这层关系不直观，所以统一在这里列一次，别让每个 checker 各写一套、各漏一个 ——
+#: 漏掉的后果是一个缺失的扫描根把整轮巡检打断。
+READ_ERRORS: tuple[type[BaseException], ...] = (ReaderError, OSError)
 
 
 def resolve_source(ctx, source_name: str) -> LogSource | None:
