@@ -35,7 +35,7 @@ from typing import Mapping, Sequence
 
 from ..models import Evidence, Finding, Severity
 from ..registry import register
-from ._common import READ_ERRORS
+from ._common import READ_ERRORS, resolve_levels
 
 def _fwd(path: str) -> str:
     """证据链里的路径统一正斜杠（配置可能是 Windows 写法）。"""
@@ -60,6 +60,9 @@ class ConfigAuditParams:
     """``rules/builtin.yaml`` → ``sshd_weak_config``。"""
 
     rule_id: str = "sshd_weak_config"
+    #: 规则级等级（引擎注入）。只覆盖主等级（命中禁止值），
+    #: 「不够严格 / 未显式配置」这两类由主等级降一档推导。
+    level: str | None = None
     file: str = "/etc/ssh/sshd_config"
     deny: Mapping[str, Sequence[str]] = field(
         default_factory=lambda: {
@@ -113,6 +116,7 @@ class ConfigAudit:
         self.params = params or ConfigAuditParams()
         self.match_blocks_skipped = 0
         self.include_directives = 0
+        self.total_lines: int | None = None
         #: 展示用路径（正斜杠）；读取仍用 params.file 原值
         self.file = _fwd(self.params.file)
 
@@ -122,8 +126,12 @@ class ConfigAudit:
 
     def run(self, ctx) -> list[Finding]:
         p = self.params
+        self._main_level, self._secondary_level = resolve_levels(
+            p.level, main=Severity.HIGH, secondary=Severity.MEDIUM
+        )
         self.match_blocks_skipped = 0
         self.include_directives = 0
+        self.total_lines = None
 
         if not ctx.reader.exists(p.file):
             return [self._note(f"{p.file} 不存在，配置审计未执行（未安装 sshd？）", subject=p.file)]
@@ -132,6 +140,13 @@ class ConfigAudit:
         except READ_ERRORS:
             return [self._note(f"{p.file} 不可读，配置审计未执行", subject=p.file)]
 
+        # 非指令行（空行、纯注释）没有信息量：把它们算进分母，分母会随注释增删而变，
+        # 「显示 1/5 行」和「显示 1/212 行」在读者眼里都只是"数字很大"，反而干扰判断。
+        self.total_lines = sum(
+            1
+            for line in text.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")
+        )
         directives = parse_sshd_config(text)
         self.match_blocks_skipped = sum(1 for d in directives if d.in_match and d.key.lower() != "match")
         self.include_directives = sum(1 for d in directives if d.key.lower() == "include")
@@ -152,11 +167,16 @@ class ConfigAudit:
         return findings
 
     # -------------------------------------------------------------- 告警构造
+    #
+    # `raw_lines_total` 口径：**该配置文件的指令行数**（空行与纯注释行不计；
+    # `raw_lines_shown` 恒为 1 —— 每条结论只带命中它的那一行）。分母取"从多少条指令里
+    # 筛出来"而不是"命中条数"：命中条数恒等于 1，写出来是「显示 1/1 行」，
+    # 读者会以为这个文件只有一行。与日志类的「命中 37 / 保留 5」同构。
 
     def _forbidden(self, d: Directive, forbidden: Sequence[str]) -> Finding:
         return Finding(
             rule_id=self.rule_id,
-            level=Severity.HIGH,
+            level=self._main_level,
             title=f"sshd 危险配置：{d.key} {d.value}",
             subject=d.key,
             evidence=Evidence(
@@ -164,6 +184,8 @@ class ConfigAudit:
                 locations=[f"{self.file}:{d.lineno}"],
                 config_ref=f"{d.key}={d.value}（禁止值：{', '.join(forbidden)}）",
                 reproduce=f"grep -n -i '^{d.key}' {self.file}",
+                raw_lines_total=self.total_lines,
+                raw_lines_shown=1,
             ),
             detail=(
                 f"{d.key} 取值为 {d.value}，命中禁止清单。"
@@ -174,7 +196,7 @@ class ConfigAudit:
     def _should_be_no(self, d: Directive) -> Finding:
         return Finding(
             rule_id=self.rule_id,
-            level=Severity.MEDIUM,
+            level=self._secondary_level,
             title=f"sshd 配置不够严格：{d.key} {d.value}",
             subject=d.key,
             evidence=Evidence(
@@ -182,6 +204,8 @@ class ConfigAudit:
                 locations=[f"{self.file}:{d.lineno}"],
                 config_ref=f"{d.key}={d.value}，要求为 no",
                 reproduce=f"grep -n -i '^{d.key}' {self.file}",
+                raw_lines_total=self.total_lines,
+                raw_lines_shown=1,
             ),
             detail=f"{d.key} 未关闭（当前 {d.value}），策略要求该项为 no。" + self._scope_note(),
         )
@@ -189,7 +213,7 @@ class ConfigAudit:
     def _missing_key(self, key: str) -> Finding:
         return Finding(
             rule_id=self.rule_id,
-            level=Severity.MEDIUM,
+            level=self._secondary_level,
             title=f"sshd 未显式配置：{key}",
             subject=key,
             evidence=Evidence(

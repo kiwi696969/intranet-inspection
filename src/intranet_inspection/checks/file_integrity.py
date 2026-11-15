@@ -15,6 +15,7 @@ from typing import Any, Sequence
 
 from ..models import Evidence, Finding, Severity
 from ..registry import register
+from ._common import posix_path, resolve_levels
 from .baseline import Baseline, DiffResult, build_baseline, diff_baseline
 
 
@@ -22,8 +23,8 @@ from .baseline import Baseline, DiffResult, build_baseline, diff_baseline
 class FileIntegrityParams:
     """对应 ``rules[].params``。字段名与 YAML 保持一致，便于 A 的配置层直接注入。"""
 
-    #: 规则身份。``rules/builtin.yaml`` 里这条规则写的就是 ``checker: file_integrity``，
-    #: 引擎注入的 ``rule_id`` 与它一致；``hash_check`` 只是历史别名（见类上的 aliases）。
+    #: 规则身份。``rules/builtin.yaml`` 里这条规则的 ``params.rule_id`` 是 ``file_integrity``，
+    #: 而 ``rules[].checker`` 写的是 ``hash_check``（见类上的 aliases）。
     #: Finding 对外只认规则 id，所以这里默认就填规则名，不回落 checker 名。
     rule_id: str = "file_integrity"
     roots: Sequence[str] = field(default_factory=list)
@@ -35,28 +36,45 @@ class FileIntegrityParams:
     #: ``False`` = 也看 mtime（内容未变但被动过）。命中的记为 **INFO**，不是告警：
     #: mtime 变化可能只是 touch / 包管理器重装 / 备份还原，按篡改报会淹没真问题。
     ignore_mtime: bool = False
+    #: 规则级等级（引擎注入）。只覆盖主等级（被修改 / 被删除），
+    #: 「基线外新增」由主等级降一档推导 —— 新增常常是正常升级，不该和被篡改同级。
+    level: str | None = None
 
 
 @register
 class FileIntegrity:
     id = "file_integrity"
-    #: 历史别名：``builtin.yaml`` 早期写的是 ``checker: hash_check``。
-    #: 别名让引擎按规则取类仍能取到，而 Finding 里的 rule_id 是 ``file_integrity``。
+    #: ``rules/builtin.yaml`` 的 ``file_integrity`` 规则写的是 ``checker: hash_check``。
+    #: 别名让引擎按规则取类能取到，而 Finding 里的 rule_id 仍是 ``file_integrity``。
     aliases = ("hash_check",)
     requires = ["files:baseline"]
 
     def __init__(self, params: FileIntegrityParams | None = None) -> None:
         self.params = params or FileIntegrityParams()
+        self._sync_levels()
 
     @property
     def rule_id(self) -> str:
         return self.params.rule_id or self.id
 
+    def _sync_levels(self) -> None:
+        """把规则级 ``level`` 解析成主 / 次两档。
+
+        构造和 ``run()`` 都调一次：``findings_for()`` 是公开方法（报告层、自检工具会直接喂
+        一个 ``DiffResult`` 进来），它不该依赖"必须先跑过 run()"这种隐含前置条件 ——
+        否则漏掉一步就是 ``AttributeError``，而不是一条能读懂的结论。
+        """
+        self._main_level, self._secondary_level = resolve_levels(
+            self.params.level, main=Severity.HIGH, secondary=Severity.MEDIUM
+        )
+
     # ------------------------------------------------------------------ 入口
 
     def run(self, ctx) -> list[Finding]:
+        self._sync_levels()
         # 断点续检（FR-9.3）：引擎把 HashCheckpoint 放进 extras，没有就按原样全量算
         progress = (getattr(ctx, "extras", {}) or {}).get("hash_progress")
+        progress = self._trusted_progress(ctx.reader, progress)
         baseline = self._baseline_from_context(ctx, progress)
         if baseline is None:
             return []
@@ -69,6 +87,27 @@ class FileIntegrity:
             ignore_mtime=self.params.ignore_mtime,
         )
         return self.findings_for(diff)
+
+    def _trusted_progress(self, reader: Any, progress: Any) -> Any:
+        """回放态**不复用**断点进度，返回 ``None`` 让调用方实算。
+
+        断点的复用条件是"``(路径)`` 的 ``size`` 与 ``mtime`` 与上次一致 → digest 仍然有效"。
+        这个推断在活文件上成立，在回放上不成立：
+
+        - 断点按 ``(roots, algorithm, host)`` 存，同机回放与真机那轮**共用一个会话**，
+          于是断点里躺着的是真机文件的 digest，而不是快照里的字节；
+        - 清单里的 ``size`` / ``mtime`` 不在 sha256 覆盖范围内（``verify()`` 只校验字节），
+          归档还原、``cp -p``、手工改清单，都能让"没变"这个前提成立而内容已经不同。
+
+        代价只是回放慢一点（每个文件重算一次哈希），换来的是"回放算出来的哈希一定来自快照"。
+        证据链工具在这件事上没有省时间的余地。
+
+        用 ``getattr`` 而不是直接读属性：``is_replay`` 是 2026-11-14 才加的标记，
+        外部实现的 Reader（含测试替身）没有它，缺省按"活文件"处理，行为与加标记之前一致。
+        """
+        if getattr(reader, "is_replay", False):
+            return None
+        return progress
 
     def _roots(self, ctx) -> list[str]:
         """巡检目标清单。``params.roots`` 优先，否则取 ``targets.baseline_paths``。
@@ -123,10 +162,11 @@ class FileIntegrity:
 
         if self.params.report_modified:
             for path, old, new in diff.modified:
+                path = posix_path(path)  # subject 进指纹，真机与回放必须同形
                 findings.append(
                     Finding(
                         rule_id=self.rule_id,
-                        level=Severity.HIGH,
+                        level=self._main_level,
                         title=f"关键文件内容被修改：{path}",
                         subject=path,
                         evidence=Evidence(
@@ -140,10 +180,11 @@ class FileIntegrity:
 
         if self.params.report_deleted:
             for path, old in diff.deleted:
+                path = posix_path(path)  # subject 进指纹，真机与回放必须同形
                 findings.append(
                     Finding(
                         rule_id=self.rule_id,
-                        level=Severity.HIGH,
+                        level=self._main_level,
                         title=f"基线中的文件已消失：{path}",
                         subject=path,
                         evidence=Evidence(
@@ -157,10 +198,11 @@ class FileIntegrity:
 
         if self.params.report_added:
             for path, digest in diff.added:
+                path = posix_path(path)  # subject 进指纹，真机与回放必须同形
                 findings.append(
                     Finding(
                         rule_id=self.rule_id,
-                        level=Severity.MEDIUM,
+                        level=self._secondary_level,
                         title=f"基线外新增文件：{path}",
                         subject=path,
                         evidence=Evidence(
@@ -174,6 +216,7 @@ class FileIntegrity:
 
         # 内容未变、mtime 变了。只做提示不做告警 —— 见 FileIntegrityParams.ignore_mtime
         for path, old_mtime, new_mtime in diff.touched:
+            path = posix_path(path)  # subject 进指纹，真机与回放必须同形
             findings.append(
                 Finding(
                     rule_id=self.rule_id,
@@ -192,4 +235,25 @@ class FileIntegrity:
                 )
             )
 
-        return findings
+        return self._dedupe(findings)
+
+    def _dedupe(self, findings: list[Finding]) -> list[Finding]:
+        """同一 (规则, 主体, 等级) 只留一条。
+
+        为什么要在产出侧再兜一次：``fingerprint`` 是 ``rule_id + host + subject + 证据摘要``，
+        指纹相同意味着 **C 的去重会当成同一条**。一旦产出侧出现重复，第一轮报告会重复计数
+        （"13 个问题"变成"26 个"），而第二轮又因为冷场被一起抑制 —— 数字对不上但没人看得出来。
+        这里保留首次出现的顺序，不排序：报告按发现顺序读起来更接近排查过程。
+
+        键里带 ``title`` 是故意的：只按 (规则, 主体, 等级) 去重会把"同一文件、同一等级、
+        但确实是两件事"的结论悄悄吞掉；带上标题后，只有内容完全一样的重复产出会被折叠。
+        """
+        seen: set[tuple[str, str, str, Severity]] = set()
+        unique: list[Finding] = []
+        for item in findings:
+            key = (item.rule_id, item.subject, item.title, item.level)
+            if key in seen:
+                continue
+            seen.add(key)
+            unique.append(item)
+        return unique

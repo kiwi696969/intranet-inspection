@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>内网安全巡检报告 · {{ meta.host }} · {{ meta.generated_at }}</title>
+<style>
+  :root { --high:#c0392b; --medium:#d68910; --low:#2e7d5b; --info:#5d6d7e; --line:#d8dee6; }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:32px 40px 64px; background:#f6f7f9; color:#1b2430;
+         font:14px/1.7 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif; }
+  main { max-width: 980px; margin: 0 auto; background:#fff; border:1px solid var(--line);
+         border-radius:8px; padding:32px 36px 48px; }
+  h1 { font-size:22px; margin:0 0 18px; }
+  h2 { font-size:17px; margin:34px 0 12px; padding-bottom:6px; border-bottom:2px solid #eef1f5; }
+  h3 { font-size:15px; margin:24px 0 8px; }
+  h4 { font-size:14px; margin:18px 0 6px; }
+  table { width:100%; border-collapse:collapse; margin:10px 0 16px; font-size:13px; }
+  th,td { border:1px solid var(--line); padding:6px 9px; text-align:left; vertical-align:top; }
+  th { background:#f2f5f8; font-weight:600; }
+  code,pre { font-family: Consolas,"Courier New",monospace; font-size:12.5px; }
+  code { background:#f2f5f8; padding:1px 5px; border-radius:3px; }
+  pre { background:#1e2733; color:#e8eef6; padding:12px 14px; border-radius:6px;
+        overflow-x:auto; white-space:pre-wrap; word-break:break-all; }
+  .warn { border-left:4px solid var(--high); background:#fdf1ef; padding:10px 14px; border-radius:4px; margin:12px 0; }
+  .note { border-left:4px solid var(--info); background:#f4f7fa; padding:10px 14px; border-radius:4px; margin:12px 0; color:#41505f; }
+  .tag { display:inline-block; padding:0 8px; border-radius:10px; color:#fff; font-size:12px; }
+  .tag.high { background:var(--high); } .tag.medium { background:var(--medium); }
+  .tag.low { background:var(--low); } .tag.info { background:var(--info); }
+  .muted { color:#69798a; font-size:12.5px; }
+  .alert { border:1px solid var(--line); border-radius:6px; padding:12px 16px; margin:12px 0; }
+  .kv td:first-child { width:110px; color:#41505f; background:#fafbfc; }
+</style>
+</head>
+<body>
+<main>
+  <h1>内网安全巡检报告</h1>
+  <table class="kv">
+    <tr><td>受检主机</td><td>{{ meta.host }}</td></tr>
+    <tr><td>运行平台</td><td>{{ meta.platform }}<br><span class="muted">{{ meta.platform_note }}</span></td></tr>
+    <tr><td>生成时间</td><td>{{ meta.generated_at }}</td></tr>
+    <tr><td>工具版本</td><td>{{ meta.tool_version }}（{{ meta.mode }}）</td></tr>
+    <tr><td>告警统计</td><td>
+      <span class="tag high">高 {{ meta.counts['高'] }}</span>
+      <span class="tag medium">中 {{ meta.counts['中'] }}</span>
+      <span class="tag low">低 {{ meta.counts['低'] }}</span>
+      <span class="tag info">信息 {{ meta.counts['信息'] }}</span>
+      <span class="muted">合共 {{ meta.total }} 条，另 {{ meta.suppressed }} 条被抑制，{{ meta.undetermined_total }} 项未判定（不计入）</span>
+    </td></tr>
+  </table>
+
+  {% if meta.total == 0 and meta.suppressed %}
+  <div class="warn"><strong>⚠️ 本轮没有新增告警，但 {{ meta.suppressed }} 个问题仍在</strong><br>
+  它们全部处于冷静期内（见第 4 节）。冷静期只负责"不重复通知"，不负责"修复" —— 把这一轮读成「已处理」是错的。</div>
+  {% endif %}
+
+  {% if not meta.conclusion_complete %}  <div class="warn"><strong>⚠️ 本轮结论不完整</strong><br>
+  {{ meta.undetermined_total }} 项没有取得结论（见 0.5 节）{% if meta.unimplemented %}，其中 {{ meta.unimplemented | length }} 条规则没有 checker、本轮完全没跑{% endif %}。
+  <strong>不要把这一轮读成「系统安全」</strong> —— 没查到和查了没问题，在数字上长得一样，在风险上完全相反。</div>
+  {% endif %}
+
+  {% if coverage.has_gap %}
+  <div class="warn"><strong>⚠️ 本轮有日志源未读到：{{ coverage.gaps | map(attribute='name') | join('、') }}</strong><br>
+  未读到 ≠ 没有问题。下面所有"未发现"的结论，只对读到的那部分日志成立。</div>
+  {% endif %}
+
+  <h2>0.5 未能判定 / 需人工确认（{{ undetermined.total }} 项，不计入告警数）</h2>
+  <p class="muted">这些条目<strong>本轮没有结论</strong>：既不是告警，也不代表通过。算进"巡检了 N 项"会让报告显得比实际干净。</p>
+  {% if undetermined.has_any %}
+  <table>
+    <tr><th>类型</th><th>对象</th><th>原因</th><th>处置建议</th><th>计入口径</th></tr>
+    {% for item in undetermined.rows %}
+    <tr><td>{{ item.kind_label }}</td><td><code>{{ item.object }}</code></td>
+        <td>{{ item.reason }}</td><td>{{ item.hint }}</td><td class="muted">{{ item.counted_label }}</td></tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p class="muted">本轮所有检查项都给出了结论，没有「无法判定」条目。</p>
+  {% endif %}
+
+  {% if resume.has_any %}
+  <h2>0.6 断点续检（FR-9.3）</h2>
+  <ul>{% for line in resume.lines %}<li>{{ line }}</li>{% endfor %}</ul>
+  {% if resume.has_pending %}
+  <div class="warn">有 {{ resume.pending | length }} 条规则本轮<strong>未跑完</strong>，结论不完整：已并入 <strong>0.5 区</strong>「断点未跑完」单列，不计入告警数、也不算进"未发现问题"。下一轮自动续。</div>
+  {% endif %}
+  {% endif %}
+
+  <h2>1. 数据源覆盖情况</h2>
+  <p class="muted">契约 §5.4：读不到的日志，和读到但没有发现问题的日志，必须一眼可分。</p>
+  <table>
+    <tr><th>日志源</th><th>状态</th><th>路径</th><th>行数</th><th>说明</th></tr>
+    {% for item in coverage.sources %}
+    <tr>
+      <td>{{ item.name }}</td><td>{{ item.mark }} {{ item.status }}</td>
+      <td><code>{{ item.path }}</code></td><td>{{ item.lines }}</td>
+      <td>{{ item.status_note }}{% if item.reason %}；{{ item.reason }}{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+
+  {% if meta.delivery_errors %}
+  <p><strong>⚠️ 通知投递失败：</strong>{{ meta.delivery_errors | join('；') }}。
+    报告照常生成，但<strong>告警没有送出去</strong> —— 别把"没收到通知"当成"这一轮没问题"。</p>
+  {% endif %}
+
+  {% if rules.total %}
+  <h2>1.2 检查项覆盖</h2>
+  <p class="muted">本轮启用 <strong>{{ rules.total }}</strong> 条规则，其中 <strong>{{ rules.with_hits }}</strong> 条有结论。
+  日志源那一层有覆盖表，检查项这一层同样要有 —— <strong>0 条有三种来源</strong>：跑了没命中、依赖的日志源没读到、<code>file_integrity</code> 没拿到基线。三者在告警区里长得一模一样。</p>
+  <table>
+    <tr><th>规则</th><th>判断</th><th>结论数</th><th>依赖数据源</th><th>说明</th></tr>
+    {% for r in rules.rows %}
+    <tr>
+      <td><code>{{ r.rule_id }}</code></td><td>{{ r.verdict }}</td>
+      <td>{{ r.count }}</td><td>{{ r.source }}</td><td>{{ r.note }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% if rules.unresolved %}
+  <div class="warn">其中 <strong>{{ rules.unresolved | length }} 条没有取得结论</strong>（{{ rules.unresolved | map(attribute='rule_id') | join('、') }}）。它们的 0 条<strong>不能读成「没有风险」</strong>。</div>
+  {% endif %}
+  {% endif %}
+
+  <h2>2. 告警明细</h2>
+  {% for section in sections %}
+  <h3>{{ section.label }}级（{{ section.count }} 条）</h3>
+  {% if section.count == 0 %}
+  <p class="muted">本轮无{{ section.label }}级告警。这不等于该系统不存在该类问题，只代表本轮巡检范围内未发现。</p>
+  {% endif %}
+  {% for alert in section.alerts %}
+  <div class="alert">
+    <h4><span class="tag {{ alert.severity }}">{{ alert.severity_label }}</span>
+        &nbsp;{{ alert.rule_id }} · {{ alert.title }}</h4>
+    <table class="kv">
+      <tr><td>对象</td><td><code>{{ alert.subject }}</code></td></tr>
+      <tr><td>定级依据</td><td><code>{{ alert.severity_reason_text }}</code></td></tr>
+      <tr><td>等保条款</td><td>{{ alert.compliance_text }}</td></tr>
+      <tr><td>指纹</td><td><code>{{ alert.fingerprint }}</code>（第 {{ alert.occurrences }} 次，首次 {{ alert.first_seen }}）</td></tr>
+    </table>
+    {% if alert.detail %}<p>{{ alert.detail }}</p>{% endif %}
+    <p><strong>证据链</strong></p>
+    <ul>
+      <li>位置：{% for loc in alert.locations %}<code>{{ loc }}</code>{% if not loop.last %}、{% endif %}{% endfor %}</li>
+      {% if alert.hash_diff %}<li>哈希差异：<code>{{ alert.hash_diff }}</code></li>{% endif %}
+      {% if alert.config_ref %}<li>配置项：<code>{{ alert.config_ref }}</code></li>{% endif %}
+      {% if alert.reproduce %}<li>复现命令：<code>{{ alert.reproduce }}</code></li>{% endif %}
+    </ul>
+    {% if alert.raw_lines %}
+    <div class="muted">原始行（{{ alert.raw_lines_label }}）</div>
+    <pre>{% for line in alert.raw_lines %}{{ line }}
+{% endfor %}</pre>
+    {% endif %}
+  </div>
+  {% endfor %}
+  {% endfor %}
+
+  {% if unmapped %}
+  <h3>未映射条款的发现（安全增强项）</h3>
+  <table>
+    <tr><th>规则</th><th>对象</th><th>等级</th><th>说明</th></tr>
+    {% for alert in unmapped %}
+    <tr><td>{{ alert.rule_id }}</td><td><code>{{ alert.subject }}</code></td>
+        <td>{{ alert.severity_label }}</td><td>{{ alert.title }}</td></tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+
+  {% if matrix %}
+  <h2>3. 等保合规矩阵</h2>
+  <p class="muted">{{ matrix.standard }} {{ matrix.level }} · 安全计算环境 8.1.4 · {{ matrix.summary }}</p>
+  <table>
+    <tr><th>控制点</th><th>标题</th><th>覆盖规则</th><th>本次命中</th><th>判定</th></tr>
+    {% for row in matrix.rows %}
+    <tr><td>{{ row.clause }}</td><td>{{ row.title }}</td><td>{{ row.rules }}</td>
+        <td>{{ row.hits }}</td><td>{{ row.verdict }}</td></tr>
+    {% endfor %}
+  </table>
+  <div class="note">判定口径：high 级命中 → 不符合；medium 级命中 → 部分符合；low / info 不计入判定。
+  未覆盖 ≠ 不合格：那 6 个控制点本期拿不到证据，原因见下表。</div>
+  <h3>本期未覆盖的控制点</h3>
+  <p class="muted">两个不同的问题：<strong>为什么现在做不到</strong>与<strong>要做什么才能覆盖</strong>。
+    只写原因等于承认缺项；加上下一步，才是"有计划地划范围"。</p>
+  <table>
+    <tr><th>控制点</th><th>标题</th><th>原因（为什么现在做不到）</th><th>下一步（要覆盖需要什么）</th></tr>
+    {% for row in matrix.uncovered %}
+    <tr><td>{{ row.clause }}</td><td>{{ row.title }}</td>
+        <td>{{ row.reason or '本期无对应规则' }}</td><td>{{ row.need or '—' }}</td></tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+  {% if extra.get('compliance_problems') %}
+  <h3>映射与规则不自洽（本轮照常出报告）</h3>
+  <p class="muted">出现本节即说明<strong>配置有问题</strong>，本报告的等保结论要打折看。
+    不挡住报告的理由：报告本身是排查材料，配置错了更需要看到这一轮的结论。</p>
+  <ul>
+    {% for item in extra.get('compliance_problems') %}
+    <li>{{ item }}</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+
+  <h2>4. 被抑制的告警</h2>
+  {% if suppressed %}
+  <p class="muted">{{ meta.suppressed }} 条在冷静期内重复出现，已入库未重复通知。<strong>抑制不等于没发生。</strong></p>
+  <table>
+    <tr><th>规则</th><th>问题</th><th>对象</th><th>等级</th><th>原因</th><th>累计次数</th></tr>
+    {% for alert in suppressed %}
+    <tr><td>{{ alert.rule_id }}</td><td>{{ alert.title }}</td><td><code>{{ alert.subject }}</code></td>
+        <td>{{ alert.severity_label }}</td><td>{{ alert.suppressed_reason or '—' }}</td>
+        <td>{{ alert.occurrences_label }}</td></tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p class="muted">本轮无被抑制的告警。</p>
+  {% endif %}
+  {% if suppressed %}
+  <p class="muted">「累计次数」标 <code>≥2</code> 的条目由引擎冷静期压住（状态在引擎状态库），
+    报告层不重复累计，故只给下界。</p>
+  {% endif %}
+
+  <h2>5. 口径与局限</h2>
+  <ul>
+    <li><strong>四级告警</strong>：high / medium / low / info，与接口契约的 Severity 一致；级别默认由规则声明，运行期最多升降一级，理由逐条写在"定级依据"里。<strong>例外是文件 / 配置类的 6 个检查项</strong>（suid_unexpected、world_writable_sensitive、uid_zero_account、sshd_weak_config、cron_suspicious、file_integrity）：等级由检查项自身判定，规则里的 <code>level</code> 对它们不生效 —— 现场把某条改成 low 而结论没变，是这 6 项而不是配置没生效。</li>
+    <li><strong>抑制留痕</strong>：冷静期、白名单、维护窗口命中的告警一律入库并在第 4 节列出。</li>
+    <li><strong>只读</strong>：除状态库与报告目录外，不写、不改、不删被巡检系统的任何内容。</li>
+    <li><strong>平台依赖</strong>：本报告在 <code>{{ meta.platform }}</code> 上生成。{{ meta.platform_note }} 同一份代码在 Linux 目标机上才能给出权限位与 SUID 的真实结论。</li>
+  </ul>
+  <p class="muted">本报告由告警流水线与 Jinja2 模板生成；模板改动不影响结论，结论改动必然出现在证据链里。</p>
+</main>
+</body>
+</html>

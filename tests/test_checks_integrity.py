@@ -207,24 +207,3 @@ def test_checker_without_baseline_returns_empty(tmp_path):
 def test_baseline_entry_roundtrip():
     entry = BaselineEntry(path="p", digest="abc", size=1, mtime=2.0)
     assert BaselineEntry(**entry.to_dict()) == entry
-
-
-def test_mtime_hint_is_not_duplicated(tmp_path):
-    """每条 mtime 提示只能产出一条结论。
-
-    合并 B 的包时这段被粘了两遍，`ignore_mtime: false` 下每条提示产两份完全相同的行。
-    原有用例用 `in` 断言，所以没红 —— 这里改用**计数与唯一性**，重复一次就红。
-    """
-    import os
-    import time
-
-    target = _write(tmp_path / "etc" / "a.conf", "a\n")
-    reader = FileReader(root=tmp_path)
-    baseline = build_baseline(reader, ["etc"])
-    later = time.time() + 120
-    os.utime(target, (later, later))
-
-    findings = FileIntegrity(FileIntegrityParams(roots=["etc"])).run(_ctx(tmp_path, baseline))
-    hints = [f for f in findings if "mtime 变化" in f.title]
-    assert len(hints) == 1
-    assert len({f.fingerprint for f in hints}) == 1

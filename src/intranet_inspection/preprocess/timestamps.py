@@ -54,14 +54,23 @@ def to_utc(dt: datetime) -> datetime:
 
 
 def _truncate_fraction(text: str, digits: int = 6) -> str:
-    """把小数位截到 ``digits`` 位：3.10 的 fromisoformat 只吃 3 或 6 位。"""
-    match = re.search(r"\.(\d+)", text)
-    if not match:
+    """把小数位截到 ``digits`` 位：3.10 的 fromisoformat 只吃 3 或 6 位。
+
+    **不用正则**：这是每行都会走的路径（10 万行就是 10 万次），
+    而它要做的只是"找到小数点、数到第 digits 位、切一刀"。
+    实测这一步原来是 `parse_iso8601` 里最贵的部分之一（每次一次 `re.search`）。
+    """
+    dot = text.find(".")
+    if dot < 0:
         return text
-    frac = match.group(1)
-    if len(frac) <= digits:
+    end = dot + 1
+    size = len(text)
+    while end < size and text[end].isdigit():
+        end += 1
+    if end - dot - 1 <= digits:
         return text
-    return text.replace("." + frac, "." + frac[:digits])
+    # 保留前 digits 位小数 + 原样的后缀（时区 / `Z` 已在调用方处理过）
+    return text[: dot + 1 + digits] + text[end:]
 
 
 def parse_iso8601(text: str) -> datetime | None:

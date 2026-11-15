@@ -55,6 +55,19 @@ _DEFAULT_SAMPLE_SIZE = 64 * 1024
 _DEFAULT_MAX_LINE_BYTES = 1024 * 1024
 _GLOB_CHARS = frozenset("*?[")
 
+#: 宽字符编码族。这些编码里 `\n` 是一个代码单元的一半，**不能**按字节切行。
+_WIDE_PREFIXES = ("utf_16", "utf_32")
+
+
+def _is_wide_encoding(name: str) -> bool:
+    """UTF-16/32（含带 BOM 的变体）返回 True。
+
+    BOM 探测返回的名字是 ``utf-16`` / ``utf-32``；也有人传 ``utf_16_le``。
+    统一去掉分隔符再比前缀，避免"只认一种写法"的漏判。
+    """
+    key = (name or "").replace("-", "_").replace(" ", "").lower()
+    return key.startswith(_WIDE_PREFIXES)
+
 
 class ReaderError(Exception):
     """读取层可预期的错误基类（文件缺失、权限不足等，不包含编码问题）。"""
@@ -117,6 +130,13 @@ class FileReader:
     ``root`` 给定时，相对路径按 ``root`` 解析，返回的路径也保持相对形式，
     这样 ``locator``（``file:line``）在快照回放时不会因为挂载点不同而对不上。
     """
+
+    #: 本 Reader 读的是**活文件系统**，不是历史快照。
+    #:
+    #: 这个标记存在的唯一原因：增量缓存与哈希断点都靠 ``inode/size/mtime`` 推断
+    #: "内容没变，可以复用上轮的结论"。那条推断只对活文件成立 —— 回放时内容来自
+    #: 快照目录，见 :attr:`SnapshotReader.is_replay` 的说明。
+    is_replay: bool = False
 
     def __init__(
         self,
@@ -241,8 +261,28 @@ class FileReader:
 
         stream = self._open_binary(real)
         try:
-            stats.encoding = encoding or detect_encoding(self._peek(stream, self.sample_size), self.encoding_chain)
+            sample = self._peek(stream, self.sample_size)
+            stats.encoding = encoding or detect_encoding(sample, self.encoding_chain)
             chain = self.encoding_chain
+
+            # 宽字符编码（UTF-16/32）不能按 b"\n" 切字节：UTF-16LE 里换行是 `\n\x00`，
+            # 按单字节找会切在字符中间，每段都解不出来 → 整份日志变乱码 → 解析全失败
+            # → 报告"0 条"，而人看到的是"日志读到了 27 行"。2026-11-14 实测：
+            # 一份 UTF-16 的 syslog 被读成 `'\ufeff2026-...'` + 一个 `'\x00'` 行。
+            # 走文本流让 Python 自己处理换行边界。
+            if _is_wide_encoding(stats.encoding):
+                yield from self._iter_lines_wide(real, stream, stats, start_line)
+                return
+
+            # 只认 `\n`：如果样本里有 `\r` 却没有任何 `\n`，这份日志很可能是旧 Mac 风格
+            # （CR 换行）。本工具不切 CR —— 但必须出声，否则整份日志变成 1 行、
+            # 解析失败、报告"没问题"，没人知道为什么。
+            if b"\r" in sample and b"\n" not in sample:
+                self._warn(
+                    f"{stats.path} 用 `\\r` 换行（旧 Mac 风格），本工具只按 `\\n` 切行；"
+                    "整份日志会被当成 1 行，建议先转换：tr '\\r' '\\n' < 旧文件 > 新文件"
+                )
+
             watcher = RotationWatcher(str(real)) if watch_rotation else None
             lineno = start_line
             buffer = bytearray()
@@ -301,7 +341,54 @@ class FileReader:
         finally:
             stream.close()
 
+    def _iter_lines_wide(self, real: Path, stream, stats: ReadStats, start_line: int):
+        """UTF-16/32 专用：先解码成文本流，再按行切（换行边界交给 Python）。
+
+        为什么不复用字节缓冲那条循环：宽字符编码里 ``\\n`` 只占一个字节的一半，
+        按单字节找换行必然切在字符中间。这里把二进制流包成文本流，换行语义由
+        ``io.TextIOWrapper`` 按编码自己处理，``\\r\\n`` / ``\\n`` 都能正确切开。
+
+        两个刻意的取舍：
+
+        1. **不做轮转跟随**：``follow_rotation`` 在宽字符日志上属于边际需求，
+           而重开流要重建 TextIOWrapper 状态，得不偿失。真要跟就先把日志转 UTF-8。
+        2. **截断按字符数**：字节上限在这里不适用（一个字符 2~4 字节），
+           按字符数截到同一量级，并在读完时记一笔 ``truncated_lines``。
+        """
+        import io as _io
+
+        text_stream = _io.TextIOWrapper(stream, encoding=stats.encoding, errors="replace", newline=None)
+        lineno = start_line
+        try:
+            for raw_line in text_stream:
+                line = raw_line.rstrip("\r\n")
+                if len(line) > self.max_line_bytes:
+                    line = line[: self.max_line_bytes]
+                    stats.truncated_lines += 1
+                yield lineno, line
+                lineno += 1
+                stats.lines += 1
+        finally:
+            # detach 之后再让外层 close 二进制流，避免 TextIOWrapper 关闭时二次关闭报错
+            try:
+                text_stream.detach()
+            except (ValueError, OSError):
+                pass
+
     # --------------------------------------------------------- 扩展能力
+
+    def is_dir(self, path: str) -> bool:
+        """这条逻辑路径是不是目录（快照采集要用它决定记不记目录条目）。
+
+        为什么单独暴露：``create_snapshot`` 需要区分"请求的是目录"还是"请求的是文件"，
+        靠 ``expand_sources`` 的结果去猜会在 ``./x`` 与 ``x`` 这种写法差异上翻车
+        （2026-11-14 实测：把 ``./target/etc/passwd`` 误记成目录条目）。
+        有这个能力就直接问文件系统，不猜。
+        """
+        try:
+            return self._resolve(path).is_dir()
+        except (ReaderError, OSError):
+            return False
 
     def expand_sources(self, sources: Sequence[str], *, missing: str = "warn") -> list[str]:
         """把单文件 / 目录 / 通配符三种写法统一展开成文件列表（FR-2.1）。

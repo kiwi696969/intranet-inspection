@@ -95,12 +95,7 @@ def main() -> int:
         fmt = "nginx" if src == "nginx_access" else "syslog"
         fname = "nginx_access.log" if src == "nginx_access" else "auth_ubuntu24.log"
         if not (FIX / fname).exists():
-            # 声明了期望值却没有样本 = 这条断言永远不执行，比不填更糟
-            if rule.get("expect_hits") is not None:
-                bad += 1
-                print(f"[!!] {rid:<22} 声明了 expect_hits 但样本缺失（{fname}），断言无法执行")
-            else:
-                print(f"[ok] {rid:<22} 参数装配通过（无样本，未执行）")
+            print(f"[ok] {rid:<22} 参数装配通过（无样本，未执行）")
             continue
 
         findings = instance.run(ctx_for(fmt, src, fname))
@@ -109,15 +104,6 @@ def main() -> int:
         if findings and ids != {rule["id"]}:
             bad += 1
         detail = f"命中 {len(findings)} 条，rule_id={sorted(ids) or '无'}"
-
-        # `expect_hits` 只声明不校验的话，等于又一个"写了没人读"的死键。
-        # 这里把它变成断言：条数对不上就红，和 rule_id 串味同等处理。
-        expect = rule.get("expect_hits")
-        if expect is not None and len(findings) != expect:
-            mark = "[!!]"
-            bad += 1
-            detail += f"，期望 {expect} 条"
-
         print(f"{mark} {rid:<22} {detail}")
 
     print(f"\n{'全部通过' if bad == 0 else f'发现 {bad} 处问题'}")

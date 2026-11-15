@@ -19,6 +19,7 @@ from rich.console import Console
 from rich.table import Table
 
 from .cli_baseline import baseline_app
+from .cli_compliance import compliance_app
 from .config.errors import ConfigError
 from .config.loader import check_config, load_config, parse_scalar
 from .engine import EngineError, InspectionEngine, StateStore
@@ -45,6 +46,15 @@ state_app = typer.Typer(
 app.add_typer(state_app, name="state")
 # `inspect baseline show/accept/paths`（B 维护，实现在 cli_baseline.py）
 app.add_typer(baseline_app, name="baseline")
+# `inspect compliance check`（C 维护，实现在 cli_compliance.py）
+# 归属说明：这段逻辑要进 CI，所以不能留在 tools/ 当一次性脚本（A 2026-11-12 定）
+app.add_typer(compliance_app, name="compliance")
+# `inspect report`（C 维护，实现在 cli_report.py）
+# 归属说明：A 的骨架里写着"报告生成在 M5 由 C 接入"，本模块即该接入点。
+# 放在这里只做注册，逻辑全在 cli_report.py，避免和 A 的命令表反复冲突。
+from .cli_report import report_command  # noqa: E402  必须在 app 建好之后才能注册
+
+app.command(name="report")(report_command)
 
 console = Console()
 
@@ -228,14 +238,6 @@ def config_show(
     console.print(loaded.effective_yaml(), markup=False, highlight=False)
 
 
-@app.command()
-def report(
-    fmt: str = typer.Option("html", "--format", "-f", help="html / json / md"),
-) -> None:
-    """生成巡检报告。"""
-    console.print(f"[yellow]骨架阶段[/yellow] format={fmt}")
-
-
 @state_app.command("show")
 def state_show(
     config: Optional[str] = typer.Option(None, "--config", "-c", help=_CONFIG_HELP),
@@ -367,51 +369,6 @@ def state_progress(
             f"\n{pending[0]['session']} 等 {len(pending)} 个会话下次会自动续检；"
             "要丢弃进度重算：inspect state progress --clear --session <会话>"
         )
-
-
-@state_app.command("prune")
-def state_prune(
-    config: Optional[str] = typer.Option(None, "--config", "-c", help=_CONFIG_HELP),
-    keep_days: int = typer.Option(7, "--days", help="保留最近几天已完成的会话记录"),
-    dry_run: bool = typer.Option(False, "--dry-run", help="只统计会删掉多少，不真删"),
-) -> None:
-    """清理过期的**已完成**哈希会话（状态库瘦身）。
-
-    未完成的断点永不自动删 —— 那正是下次要接着算的东西。这条命令只动
-    "已完成且超过保留期"的会话记录，删掉后不会影响任何正在续检的任务。
-
-    定时任务里建议先 ``--dry-run`` 跑一周，确认数字合理再开真删：
-    ``--days`` 配小了的后果是"上次什么时候检过"这类历史被抹掉，
-    而这恰好是等保检查要看的东西。
-    """
-    from .engine.checkpoint import prune_sessions
-
-    if keep_days < 0:
-        console.print("--days 不能为负（0 表示只保留本次运行产生的记录）", style="red")
-        raise typer.Exit(code=1)
-
-    loaded, error = check_config(config)
-    if error or loaded is None:
-        console.print(error or "配置校验失败", style="red")
-        raise typer.Exit(code=1)
-
-    try:
-        with StateStore(loaded.app.cache.db_path) as store:
-            total = len(store.hash_sessions())
-            removed = prune_sessions(store, keep_days=keep_days, dry_run=dry_run)
-    except EngineError as exc:
-        console.print(f"状态库无法打开：{exc}", style="red")
-        raise typer.Exit(code=1) from None
-
-    if dry_run:
-        console.print(
-            f"预览：{total} 个会话里，{removed} 个已完成且超过 {keep_days} 天；"
-            "去掉 --dry-run 才会真删"
-        )
-    elif removed:
-        console.print(f"已清理 {removed} 个过期会话（保留最近 {keep_days} 天），共 {total} 个")
-    else:
-        console.print(f"没有超过 {keep_days} 天的已完成会话，无需清理")
 
 
 @state_app.command("reset")

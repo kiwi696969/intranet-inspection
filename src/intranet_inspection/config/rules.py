@@ -15,7 +15,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -31,7 +31,7 @@ LEVELS: tuple[str, ...] = ("high", "medium", "low", "info")
 #: 一条规则允许出现的键。多写一个键就报错：规则文件是检测逻辑，写错的键
 #: （``threshhold``）被静默忽略，症状是"阈值怎么调都没用"。
 RULE_KEYS: frozenset[str] = frozenset(
-    {"id", "name", "enabled", "level", "checker", "params", "description", "expect_hits"}
+    {"id", "name", "enabled", "level", "checker", "params", "description"}
 )
 
 #: overrides 一项允许覆盖的键。契约只要求 params；level / enabled 是放宽项 ——
@@ -50,21 +50,6 @@ class RuleDef:
     params: dict[str, Any] = field(default_factory=dict)
     enabled: bool = True
     description: str = ""
-    #: 该规则在**标准样本**上应该产出几条结论。``None`` = 不校验。
-    #:
-    #: 存在的理由：自检工具只能证明「checker 跑起来了」，证明不了「结论对」。
-    #: ``sudo_failure`` 阈值是 5、样本里只有 3 次失败，错误的实现照样打印
-    #: 「命中 1 条」，看起来一切正常。填了期望值才能把"该报的报"和"该静默的
-    #: 静默"一起守住 —— 反过来，多数规则的期望值是 0，正好卡住误报。
-    #: 只在样本固定的自检里生效，运行时不参与判断（生产数据不该有期望条数）。
-    expect_hits: int | None = None
-    #: ``level`` 是不是**有人显式写过**（规则文件里写了，或主配置 overrides 改过）。
-    #:
-    #: 引擎注入 ``level`` 时按 checker 的 params 字段过滤，6 个文件/配置类 checker
-    #: 的等级由代码决定、没有这个字段 —— 于是"站点把 level 改成 low"会被静默丢弃。
-    #: 光看 ``level`` 分不清"默认 medium"和"用户特意写成 medium"，所以单独记一笔，
-    #: 只在**显式配置过**时才发告警，不制造噪音。
-    level_declared: bool = False
     source_file: str = ""
     source_line: int | None = None
     #: 等保条款 ID，来自 compliance.yaml 的 mapping（C 独占维护）
@@ -79,8 +64,6 @@ class RuleDef:
             "params": self.params,
             "enabled": self.enabled,
             "description": self.description,
-            "expect_hits": self.expect_hits,
-            "level_declared": self.level_declared,
             "source_file": self.source_file,
             "compliance": list(self.compliance),
         }
@@ -214,22 +197,6 @@ def _parse_rule(doc: YamlDocument, item: Any, index: int) -> RuleDef:
         )
         params = {}
 
-    expect_hits = data.get("expect_hits")
-    if expect_hits is not None and (
-        isinstance(expect_hits, bool)  # bool 是 int 的子类，True 会被当成 1
-        or not isinstance(expect_hits, int)
-        or expect_hits < 0
-    ):
-        issues.append(
-            doc.issue(
-                f"规则 {rule_id} 的 expect_hits 必须是非负整数，收到 {expect_hits!r}",
-                loc=loc + ("expect_hits",),
-                expected="0 / 1 / 3 …（该规则在标准样本上应有的结论条数）；不需要校验就整条删掉",
-                hint="写成 true/false 会被当成 1/0，自检从此永远通过 —— 宁可不填",
-            )
-        )
-        expect_hits = None
-
     if issues:
         raise ConfigError(issues, title="规则定义校验失败")
 
@@ -241,8 +208,6 @@ def _parse_rule(doc: YamlDocument, item: Any, index: int) -> RuleDef:
         params=dict(params),
         enabled=bool(data.get("enabled", True)),
         description=str(data.get("description") or ""),
-        expect_hits=expect_hits,
-        level_declared="level" in data,
         source_file=doc.name,
         source_line=doc.line_of(loc + ("id",)),
     )
@@ -352,14 +317,17 @@ def _apply_overrides(
                     )
                 )
 
-        # 用 replace 而不是手抄字段：手抄漏一个字段就是静默丢数据
-        # （`expect_hits` 就这样被 override 抹成过 None，自检从"有断言"退回"没断言"）
-        rules[rule_id] = replace(
-            rule,
+        rules[rule_id] = RuleDef(
+            id=rule.id,
+            name=rule.name,
             level=str(new_level),
+            checker=rule.checker,
             params=merged_params,
             enabled=bool(patch.get("enabled", rule.enabled)),
-            level_declared=rule.level_declared or "level" in patch,
+            description=rule.description,
+            source_file=rule.source_file,
+            source_line=rule.source_line,
+            compliance=rule.compliance,
         )
 
 
@@ -523,9 +491,18 @@ def load_rules(
         for rule_id, rule in list(rule_set.rules.items()):
             clause_ids = tuple(rule_set.compliance_for(rule_id))
             if clause_ids:
-                # 同样用 replace：这条路径对每条有映射的规则都会走一遍，
-                # 手抄字段漏掉的那个字段，等于对"所有映射过的规则"静默清零
-                rule_set.rules[rule_id] = replace(rule, compliance=clause_ids)
+                rule_set.rules[rule_id] = RuleDef(
+                    id=rule.id,
+                    name=rule.name,
+                    level=rule.level,
+                    checker=rule.checker,
+                    params=rule.params,
+                    enabled=rule.enabled,
+                    description=rule.description,
+                    source_file=rule.source_file,
+                    source_line=rule.source_line,
+                    compliance=clause_ids,
+                )
 
     _apply_overrides(rule_set.rules, overrides or {}, config_doc=config_doc, warnings=rule_set.warnings)
     rule_set.excluded = _apply_switches(

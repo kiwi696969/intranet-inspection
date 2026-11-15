@@ -35,6 +35,11 @@ EXCLUDE_DIRS = {
     ".git",
     ".idea",
     ".vscode",
+    # `pip wheel` / `python -m build` 的产物。2026-11-14 踩过：验证 wheel 之后直接打包，
+    # `build/lib/intranet_inspection/**` 整棵被收进去 —— 每个 .py 在包里出现两次，
+    # 而且 `build/` 那份是**生成时的快照**，改完代码忘了清 build 就会打出一份自相矛盾的包。
+    "build",
+    "dist",
 }
 
 #: 文件名模式命中即排除
@@ -48,7 +53,18 @@ EXCLUDE_GLOBS = (
 )
 
 #: 运行期产物目录（可能含真实主机数据，绝不能进交付包）
-EXCLUDE_PATHS = ("var", "reports", "alerts", "snapshots", "tests/fixtures/logs/_generated")
+EXCLUDE_PATHS = (
+    "var",
+    "reports",
+    "alerts",
+    "snapshots",
+    "tests/fixtures/logs/_generated",
+    # 注意：`rules/compliance.yaml` **不在这里**。它是 C 独占的数据文件，但包必须能独立跑
+    # （`check_compliance` 与 4 条 CLI 用例都要读它），排除掉会得到一棵跑不起来的树。
+    # 正确处理是"带正确的版本"：本仓库现在就是 C 的 10046 B 版本，
+    # 并由 `tests/test_checks_registry.py` 里的映射完整性用例守着，退化成旧副本会红。
+    # 归属规则见 docs/b-delivery.md 4.19。
+)
 
 
 def _is_excluded(rel: Path) -> bool:
@@ -84,7 +100,12 @@ def build_zip(root: Path, output: Path) -> tuple[int, int]:
         names = archive.namelist()
     junk = [
         n for n in names
-        if "__pycache__" in n or ".pytest_cache" in n or n.endswith((".pyc", ".pyo"))
+        if "__pycache__" in n
+        or ".pytest_cache" in n
+        or n.endswith((".pyc", ".pyo"))
+        # 构建产物：包内出现 `build/lib/...` 说明打进了一份过期的 src 副本
+        or "/build/lib/" in n
+        or n.startswith(f"{root.name}/build/")
     ]
     if junk:
         output.unlink(missing_ok=True)

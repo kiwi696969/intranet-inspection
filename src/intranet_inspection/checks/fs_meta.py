@@ -28,6 +28,7 @@ from ..context import FileStat
 from ..models import Evidence, Finding, Severity
 from ..reader import ReaderError
 from ..registry import register
+from ._common import posix_path, resolve_levels
 
 #: 取文件元数据时"可预期"的失败：不存在 / 无权限 / 快照里没采。
 #: ``ReaderError`` 不是 ``OSError`` 的子类，漏掉它会让一个缺失的扫描根
@@ -154,6 +155,9 @@ class SuidScanParams:
     include_sgid: bool = True
     hot_dirs: Sequence[str] = field(default_factory=lambda: list(DEFAULT_HOT_DIRS))
     recursive: bool = False
+    #: 规则级等级（引擎注入）。**只覆盖主等级**（SUID），SGID 由主等级降一档相对推导 ——
+    #: 加一个字段就把"主等级"和"降级依据"压成同一个值，内部梯度会丢。
+    level: str | None = None
 
 
 @register
@@ -194,6 +198,11 @@ class SuidScan:
         ignore = {_norm(x) for x in p.ignore_paths}
         hot = {_norm(x) for x in p.hot_dirs}
         baseline = self._load_baseline(ctx)
+        # 主等级默认 high（SUID / 高危目录），次要等级默认 medium（SGID）；
+        # 规则里配了 level 就只覆盖主等级，SGID 跟着降一档
+        self._main_level, self._secondary_level = resolve_levels(
+            p.level, main=Severity.HIGH, secondary=Severity.MEDIUM
+        )
 
         findings: list[Finding] = []
         self.unknown_mode_paths = []
@@ -229,8 +238,10 @@ class SuidScan:
         kind = "SUID" if setuid else "SGID"
         # 高敏目录里的 SUID 比 /usr/bin 里的更可疑：/usr/bin 有几百个合规 SUID，
         # /tmp 下出现的任何 SUID 都只可能是落地的 payload。
-        level = Severity.HIGH if (setuid or hot) else Severity.MEDIUM
+        # 主等级（SUID / 高危目录）可被规则覆盖；SGID 由主等级降一档推导，保持梯度。
+        level = self._main_level if (setuid or hot) else self._secondary_level
         reason = "高危目录" if hot else ("无基线可比对" if setuid else "SGID 位")
+        path = posix_path(path)  # subject 进指纹，真机与回放必须同形（见 _common）
         return Finding(
             rule_id=self.rule_id,
             level=level,
@@ -312,6 +323,8 @@ class PermScanParams:
     #: 允许的最大权限。只比较 ``0o777`` 段 —— 粘滞位（``/tmp`` 的 0o1000）不参与，
     #: 否则 /tmp 会被误判成"超出 755"。
     max_mode: int = 0o755
+    #: 规则级等级（引擎注入）。只覆盖主等级（全局可写），同组可写由主等级降一档推导。
+    level: str | None = None
 
 
 @register
@@ -330,6 +343,10 @@ class PermScan:
     def run(self, ctx) -> list[Finding]:
         p = self.params
         allowed = coerce_mode(p.max_mode) & 0o777
+        # 主等级默认 high（全局可写），次要 medium（同组可写）
+        self._main_level, self._secondary_level = resolve_levels(
+            p.level, main=Severity.HIGH, secondary=Severity.MEDIUM
+        )
         findings: list[Finding] = []
         self.unknown_mode_paths = []
 
@@ -362,7 +379,9 @@ class PermScan:
         world_writable = bool(bits & 0o002)
         group_writable = bool(bits & 0o020)
         who = "所有用户" if world_writable else ("同组用户" if group_writable else "超出策略")
-        level = Severity.HIGH if world_writable else Severity.MEDIUM
+        # 同 fs_meta 的 SUID 口径：主等级可覆盖，次要等级相对推导
+        level = self._main_level if world_writable else self._secondary_level
+        path = posix_path(path)  # 同 SUID：subject 进指纹
         return Finding(
             rule_id=self.rule_id,
             level=level,

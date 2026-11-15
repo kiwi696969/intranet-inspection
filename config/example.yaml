@@ -103,3 +103,7 @@ report:
   output_dir: ../var/reports/
   template: default
   include_data_source_coverage: true   # 必须输出「哪些数据源没读到」
+  # 保留最近几轮报告（每轮一对 md/html），0 = 不清理。
+  # 守护模式（--interval）下每轮一份带时间戳的新文件：5 分钟一轮就是一天 288 份、
+  # 两周 4000 多个文件。只删本工具命名的 report-YYYYmmdd-HHMMSS，目录里别人的文件不动。
+  keep: 0

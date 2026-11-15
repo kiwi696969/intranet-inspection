@@ -3,10 +3,12 @@
 运行于内网的轻量级安全巡检工具，零外网依赖。对主机日志、文件完整性、配置合规做周期性巡检，
 输出**可解释告警（证据链）**与**等保 2.0 合规证据**，支持**快照回放**与**增量巡检**。
 
-> 当前状态：第 5 周 · 契约 v1.2 已冻结 · B 的 M1–M5 全部合入（reader / preprocess /
-> checks / baseline / snapshot 回放），A 的 M4 巡检引擎已接入：并发调度、超时隔离、
-> 冷静期去重、按日志源的增量复用、SQLite WAL 状态库。**526 个用例通过，覆盖率 93%。**
-> 报告生成（HTML/JSON/MD）由 C 在 M5 接入，`inspect report` 目前仍是占位。
+> 当前状态：第 5 周 · 契约 v1.3（`models.py` 已是 v1.3，`docs/contract.md` 待 A 同步）·
+> B 的 M1–M5 全部合入（reader / preprocess / checks / baseline / snapshot 回放），
+> A 的 M4 巡检引擎已接入：并发调度、超时隔离、冷静期去重、按日志源的增量复用、
+> SQLite WAL 状态库。**1028 passed + 1 xfailed（已知缺口，见 docs/b-delivery.md 4.28），覆盖率 94%（CI 门槛 90%）。**
+> 报告生成（Markdown/HTML）由 C 在 M5 接入：`inspect report` 跑一轮并落盘
+> （数据源覆盖 / 检查项覆盖 / 证据链 / 等保矩阵 / 未覆盖控制点及下一步）。
 
 ## 文档索引
 
@@ -18,6 +20,8 @@
 | [docs/event-fields.md](docs/event-fields.md) | `Event.fields` 键名契约（核心 5 键 + 7 可选） | 写解析器或 checker 时 |
 | [docs/log-sources.md](docs/log-sources.md) | 各发行版日志路径与格式调研表 | 部署到新系统时 |
 | [docs/a-delivery-m4.md](docs/a-delivery-m4.md) | M4 引擎交付说明：调度 / 去重 / 增量 / 状态库的六个决定 | 接引擎、写报告、做答辩时 |
+| [docs/m8-acceptance.md](docs/m8-acceptance.md) | **验收怎么当场跑、5 分钟演示、已知局限全清单、复盘** | 验收 / 答辩 / 交接时先看这份 |
+| [docs/m8-acceptance.md](docs/m8-acceptance.md) | **验收怎么当场跑、5 分钟演示、已知局限全清单、复盘** | 验收 / 答辩 / 交接时先看这份 |
 
 ## 团队与分工
 
@@ -83,6 +87,10 @@ inspect baseline accept --roots /etc --reason "apt upgrade openssh" --operator k
 inspect run                          # 执行一轮巡检：探测数据源 → 并发检查 → 去重 → 结论
 inspect run --mode full              # 忽略增量缓存，全部重跑（FR-9.4）
 inspect run -q --no-fail-on-high     # 只输出结论；即使有高危也返回 0（给看板用）
+inspect report                       # 跑一轮并生成 md + html 报告（M5 的交付入口）
+inspect report --dry-run             # 影子模式：出报告但不投递告警通道
+inspect report --keep 30             # 只保留最近 30 轮报告（守护模式下必须配）
+inspect compliance check             # 等保映射自检 + 覆盖矩阵（CI 里跑这条）
 inspect state show                   # 状态库：记住多少指纹、缓存哪些源、最近几轮
 inspect state reset --yes            # 清空记忆（下一轮会把老问题当新问题重发一遍）
 ```

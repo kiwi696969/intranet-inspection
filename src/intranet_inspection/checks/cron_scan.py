@@ -29,7 +29,7 @@ from typing import Iterator, Sequence
 
 from ..models import Evidence, Finding, Severity
 from ..registry import register
-from ._common import READ_ERRORS
+from ._common import READ_ERRORS, posix_path, resolve_levels
 
 #: cron 里 ``NAME=value`` 形式的环境变量行（含 ``CRON_TZ=Asia/Shanghai``）
 _ENV_ASSIGN_RE = re.compile(r"^\s*[A-Za-z_][A-Za-z0-9_]*\s*=")
@@ -48,6 +48,8 @@ class CronScanParams:
     #: 命中但需要放行的行（按正则匹配整行）；用于现场已知的合法任务
     ignore_patterns: Sequence[str] = field(default_factory=list)
     max_per_file: int = DEFAULT_MAX_PER_FILE
+    #: 规则级等级（引擎注入）。本 checker 只有一档结论，直接覆盖。
+    level: str | None = None
 
 
 def iter_cron_files(reader, paths: Sequence[str]) -> Iterator[str]:
@@ -108,6 +110,7 @@ class CronScan:
     # ------------------------------------------------------------- 主流程
 
     def run(self, ctx) -> list[Finding]:
+        self._main_level, _ = resolve_levels(self.params.level, main=Severity.HIGH)
         p = self.params
         self.truncated_files = {}
         findings: list[Finding] = []
@@ -135,13 +138,31 @@ class CronScan:
                     self.truncated_files[path] = len(lines) - lineno + 1
                     break
                 emitted += 1
-                findings.append(self._finding(path, lineno, line, hit))
+                findings.append(self._finding(path, lineno, line, hit, total_lines=len(lines)))
         return findings
 
-    def _finding(self, path: str, lineno: int, line: str, pattern: re.Pattern[str]) -> Finding:
+    def _finding(
+        self,
+        path: str,
+        lineno: int,
+        line: str,
+        pattern: re.Pattern[str],
+        *,
+        total_lines: int | None = None,
+    ) -> Finding:
+        """``total_lines``：该定时文件的总行数。
+
+        每个结论只带**一行**原始行，所以"命中总数"按定义是 1（``raw_lines_shown=1``）；
+        而有意义的分母是"这条线索从多少行里筛出来"，故 `total` 取文件行数。
+        统计口径写在这里而不是让报告侧猜 —— 猜错的后果是报告显示「显示 1/1 行」，
+        读者会以为文件只有一行。
+        """
+        # 归一成正斜杠：subject 进指纹，真机（Windows 原生分隔符）与回放
+        # （清单里的 /）必须得到同一个字符串，否则同一处问题会被当成两个。
+        path = posix_path(path)
         return Finding(
             rule_id=self.rule_id,
-            level=Severity.HIGH,
+            level=self._main_level,
             title=f"定时任务含可疑命令：{path}:{lineno}",
             subject=f"{path}:{lineno}",
             evidence=Evidence(
@@ -149,6 +170,8 @@ class CronScan:
                 locations=[f"{path}:{lineno}"],
                 config_ref=f"命中模式 /{pattern.pattern}/",
                 reproduce=f"sed -n '{lineno}p' {path}",
+                raw_lines_total=total_lines,
+                raw_lines_shown=1,
             ),
             detail=(
                 "定时任务中出现下载执行 / 反弹 shell / 编码载荷特征，是持久化的常见手法。"

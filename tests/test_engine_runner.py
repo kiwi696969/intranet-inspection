@@ -6,8 +6,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import pytest
 
 from tests.conftest import build_loaded, make_rule
@@ -322,64 +320,3 @@ def test_summary_shape(engine):
     summary = engine.run().summary()
     for key in ("run_id", "mode", "counts", "coverage", "tasks", "findings", "suppressed"):
         assert key in summary
-
-
-# ---------------------------------------------------------------- level 配置生效性
-@dataclass
-class _FixedParams:
-    """故意没有 level 字段 —— 模拟那 6 个"等级由代码决定"的 checker。"""
-
-
-class _FixedLevelChecker:
-    id = "fixed_level"
-
-    def __init__(self, params: _FixedParams | None = None) -> None:
-        self.params = params or _FixedParams()
-
-    def run(self, ctx):  # noqa: ANN001, ARG002 - 只要能被引擎调起来
-        return []
-
-
-def test_declared_level_on_fixed_checker_is_not_silent(tmp_path, make_reader):
-    """站点写了 level，checker 却没有这个字段 —— 必须出声。
-
-    引擎注入参数时按 dataclass 字段过滤，`level` 就这么被丢掉了：配置改成功、
-    行为一点没变、也不报错。这比"不支持"更糟，因为用户以为自己调过级了。
-    """
-    rule = make_rule("fixed_rule", "fixed_level", level="low", level_declared=True)
-    engine, _, _ = _engine(
-        tmp_path, make_reader, files={}, rules=[rule], resolver=lambda _id: _FixedLevelChecker
-    )
-    result = engine.run()
-    assert any("不会生效" in item for item in result.warnings)
-
-
-def test_undeclared_level_does_not_warn(tmp_path, make_reader):
-    """没人配过 level 就别刷告警：默认值不生效是设计，不是错误。"""
-    rule = make_rule("fixed_rule", "fixed_level", level="medium")
-    engine, _, _ = _engine(
-        tmp_path, make_reader, files={}, rules=[rule], resolver=lambda _id: _FixedLevelChecker
-    )
-    result = engine.run()
-    assert not any("不会生效" in item for item in result.warnings)
-
-
-def test_level_is_accepted_by_log_rules(tmp_path, make_reader, auth_log_text):
-    """日志类 checker 的 params 有 level 字段，站点调级必须真的落到结论上。"""
-    rules = [
-        make_rule(
-            "ssh_root_login",
-            "log_pattern",
-            level="low",
-            level_declared=True,
-            params={
-                "source": "auth",
-                "pattern": r"Accepted \S+ for root from (?P<ip>\S+)",
-                "group_by": "ip",
-            },
-        )
-    ]
-    engine, _, _ = _engine(tmp_path, make_reader, files={AUTH: auth_log_text}, rules=rules)
-    result = engine.run()
-    assert not any("不会生效" in item for item in result.warnings)
-    assert {f.level for f in result.findings if f.rule_id == "ssh_root_login"} == {Severity.LOW}

@@ -10,9 +10,9 @@ dependencies = [
     "rich>=13.7",
     "pyyaml>=6.0",
     "pydantic>=2.5",
-    # 报告是 FR-7 的交付物，不是可选件：`report/generator.py` 顶层 import jinja2，
-    # 放进 optional-dependencies 会让 `pip install .` 之后 `inspect report` 直接崩，
-    # 而 `.[dev]` 装不到它 → CI 本地全绿、流水线全红。
+    # 报告是 FR-7 的**交付物**，不是可选件：`report/generator.py` 顶层就 import jinja2，
+    # 放在 extra 里会导致 `pip install .` 之后 `inspect report` 直接 ModuleNotFoundError。
+    # A 2026-11-12 已下同一结论（纯 Python、约 1 MB，没有部署成本），故提为主依赖。
     "jinja2>=3.1",
 ]
 
@@ -31,6 +31,15 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+# 模板必须随包分发。
+#
+# setuptools 默认只把 `*.py` 打进 wheel —— `report/templates/*.j2` 不是代码，
+# 不打进包的话 `pip install .` 之后 `inspect report` 会在第一份报告上
+# FileNotFoundError（`generator.TEMPLATE_DIR` 指向解析到 site-packages 的空目录）。
+# 这个错误本地永远复现不了：源码树里模板就在那儿，只有装过之后才会暴露。
+[tool.setuptools.package-data]
+"intranet_inspection.report" = ["templates/*.j2"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -103,10 +103,17 @@ def test_config_help_lists_subcommands():
     assert "validate" in r.stdout and "show" in r.stdout
 
 
-def test_report_format_option():
-    r = runner.invoke(app, ["report", "-f", "json"])
+def test_report_command_is_registered():
+    """``report`` 是 C 在 M5 接入的真命令，不再是骨架。
+
+    原用例断言的是骨架行为（``-f json`` 打一行字就退出 0）。M5 报告层落地后
+    这个选项换成了 ``--out / --keep / --dry-run`` —— 报告固定产出 md + html 两份，
+    没有"只出 json"这回事，保留一个假的 ``--format`` 只会让人以为能选。
+    真正的端到端断言在 ``tests/test_cli_report.py``（跑引擎 + 落盘 + 矩阵）。
+    """
+    r = runner.invoke(app, ["report", "--help"])
     assert r.exit_code == 0
-    assert "json" in r.stdout
+    assert "--out" in r.stdout and "--keep" in r.stdout
 
 
 def test_unknown_command_fails():

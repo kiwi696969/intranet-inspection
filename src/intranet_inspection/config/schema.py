@@ -142,8 +142,9 @@ class LogSourceConfig(_Section):
     @classmethod
     def _check_candidates(cls, value: list[str]) -> list[str]:
         for item in value:
-            # 必须与 baseline_paths 同一个判据：只认 `startswith("/")` 会让
-            # Windows 上任何 `D:/...` 候选都被判非法（演示机就是 Windows）。
+            # 这里原来写死 ``item.startswith("/")``，与同文件里的 ``_is_absolute_path``
+            # 口径不一致：Windows 盘符路径（``D:/demo/auth.log``）被判非法，
+            # 本机演示会在配置校验这一步就卡住。C 侧 2026-11-12 实测触发，改为一处口径。
             if not _is_absolute_path(item):
                 raise ValueError(
                     f"候选路径 {item!r} 必须是绝对路径"
@@ -221,6 +222,12 @@ class ReportConfig(_Section):
     template: str = "default"
     #: 契约 §5.4：必须输出"哪些数据源没读到"，否则 0 告警会被读成很安全
     include_data_source_coverage: bool = True
+    #: 保留最近几轮报告（每轮一对 md/html），``0`` = 不清理。
+    #:
+    #: M7 守护模式按 ``--interval`` 周期跑，每轮一份带时间戳的文件不清理的话，
+    #: 5 分钟一轮就是一天 288 轮、两周 4000 多个文件 —— 归档该留痕，但不该无限长。
+    #: 只删本工具命名的 ``report-YYYYmmdd-HHMMSS``，目录里别人的文件不动。
+    keep: int = Field(default=0, ge=0)
 
 
 class AppConfig(_Section):

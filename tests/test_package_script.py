@@ -62,3 +62,27 @@ def test_package_reports_counts(tmp_path, capsys):
     exit_code = _load_module().main([str(tree), "-o", str(tmp_path / "o.zip")])
     assert exit_code == 0
     assert "无编译产物" in capsys.readouterr().out
+
+
+def test_package_excludes_build_output(tmp_path):
+    """`pip wheel` / `python -m build` 之后打包，不能把 `build/lib/**` 收进去。
+
+    2026-11-14 实际踩过：验完 wheel 顺手打包，包内每个 `.py` 出现两次（`src/` 与 `build/lib/`），
+    而 `build/lib/` 是生成那一刻的快照 —— 改完代码忘清 build，包里就是一份自相矛盾的副本。
+    条目数从 173 涨到 249、体积从 573 KB 涨到 889 KB，肉眼完全看不出来。
+    """
+    tree = tmp_path / "proj"
+    _make_tree(tree)
+    (tree / "build" / "lib" / "pkg").mkdir(parents=True)
+    (tree / "build" / "lib" / "pkg" / "mod.py").write_text("x = 0\n", encoding="utf-8")
+    (tree / "dist").mkdir()
+    (tree / "dist" / "proj-0.1.0.tar.gz").write_bytes(b"\x00")
+    output = tmp_path / "out.zip"
+
+    _load_module().build_zip(tree, output)
+
+    names = zipfile.ZipFile(output).namelist()
+    assert not any("/build/" in n for n in names)
+    assert not any(n.startswith("proj/dist/") for n in names)
+    assert "proj/src/pkg/mod.py" in names
+

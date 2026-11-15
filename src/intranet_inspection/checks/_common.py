@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Any, Iterable, Sequence
 
-from ..models import Event
+from ..models import Event, Severity
 from ..preprocess import Preprocessor
 from ..reader import LogSource, ReaderError
 
@@ -83,8 +83,9 @@ def evidence_from_events(events: Sequence[Event], *, reproduce: str, limit: int 
     行号会随日志增长而变，但证据本身每次巡检都该指向**当前**位置 ——
     指纹不包含行号（见 `Evidence.stable_token`），所以这里给最新的位置是正确的。
 
-    ``limit`` 会截断证据行，所以同时记下**总数**（``raw_lines_total``）：
-    报告写「显示 5/37 行」才有意义，只写「显示 5 行」读不出截掉了多少。
+    截断要说清截了多少：``raw_lines_total`` 是命中总数，``raw_lines_shown`` 是实际保留的条数。
+    布尔说不出"截了 32 行还是 1 行"，而这两者对"会不会漏掉关键行"完全不同。
+    **这两个数不进指纹**（见 `Evidence.stable_token`），否则同一问题会随命中行数换指纹。
     """
     from ..models import Evidence
 
@@ -96,3 +97,73 @@ def evidence_from_events(events: Sequence[Event], *, reproduce: str, limit: int 
         raw_lines_total=len(events),
         raw_lines_shown=len(picked),
     )
+
+
+# ---------------------------------------------------------------- 等级口径
+#
+# 引擎在装配时会把规则的 `level` 注入 params（`engine/params.py` 的 injected 键）。
+# 日志/Web 类 checker 直接吃这个值即可；但**文件/配置类 6 个 checker 一个实例会出
+# 两档结论**（SUID 高 / SGID 低一档、全局可写高 / 同组可写低一档、文件被改高 /
+# 基线外新增低一档…）。只加一个 `level` 字段，会把"主等级"和"降级依据"压成同一个
+# 值 —— 站点把 SUID 改成 low，SGID 那条也跟着变 low，内部梯度就没了。
+#
+# 所以口径是：`level` **只覆盖主等级**，次要等级由主等级相对推导（降一档）。
+# 没配 level 时完全保持原有默认，行为不变。
+
+LEVEL_ORDER: tuple[Severity, ...] = (Severity.HIGH, Severity.MEDIUM, Severity.LOW, Severity.INFO)
+
+
+def parse_level(value: object, *, default: Severity) -> Severity:
+    """把配置里的字符串解析成 ``Severity``；无法识别时回落到 ``default``。"""
+    if value in (None, ""):
+        return default
+    try:
+        return Severity(str(value).strip().lower())
+    except ValueError:
+        return default
+
+
+def downgrade(level: Severity, steps: int = 1) -> Severity:
+    """按 ``high → medium → low → info`` 降档，到底就停在 ``info``。"""
+    try:
+        index = LEVEL_ORDER.index(level)
+    except ValueError:  # pragma: no cover - 枚举里没有的其他值
+        return level
+    return LEVEL_ORDER[min(index + steps, len(LEVEL_ORDER) - 1)]
+
+
+def resolve_levels(
+    configured: object,
+    *,
+    main: Severity,
+    secondary: Severity | None = None,
+) -> tuple[Severity, Severity | None]:
+    """返回 ``(主等级, 次要等级)``。
+
+    - 没配 ``level``：原样返回调用方给的默认值（行为与加这个参数之前完全一致）
+    - 配了：主等级取配置值，次要等级 = 主等级降一档（保持内部梯度）
+
+    ``secondary is None`` 表示该 checker 只有一档结论（如 ``cron_scan``），
+    此时不做推导。
+    """
+    if configured in (None, ""):
+        return main, secondary
+    resolved = parse_level(configured, default=main)
+    return resolved, (downgrade(resolved) if secondary is not None else None)
+
+
+def posix_path(path: object) -> str:
+    """把路径统一成正斜杠，供 ``Finding.subject`` 与 ``evidence.locations`` 使用。
+
+    为什么必须统一（2026-11-14 实测）：``FileReader`` 在 Windows 上返回原生分隔符
+    （``C://...//cron.d//evil2``），而快照清单按可移植性要求存的是
+    ``C:/.../cron.d/evil2``（见 ``reader/snapshot.py::_norm``）。同一台机器上
+    "真机跑一轮 + 回放同一份快照"，主体字符串会差一个斜杠方向 —— 而 ``subject``
+    进指纹（``sha256(rule_id|host|subject|stable_token)``），于是**回放出来的告警
+    被当成新问题**，冷静期与跨环境去重同时失效。
+
+    在 Linux 上这是 no-op（路径里本来就没有反斜杠），所以对真实部署零影响；
+    它治的是"Windows 上开发/演示、Linux 上部署"这条链。副作用只有一个：
+    Windows 上的历史告警在升级后会重报一次（指纹变了），可接受且只发生一次。
+    """
+    return str(path).replace("\\", "/")

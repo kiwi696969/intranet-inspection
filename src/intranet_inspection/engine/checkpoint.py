@@ -34,11 +34,7 @@ DEFAULT_BATCH_SIZE = 200
 DEFAULT_FLUSH_SECONDS = 1.0
 
 #: 进度查询结果：``(digest, size, mtime)``。不返回对象，避免引擎反向依赖 checks 层。
-#: 这是**对外的协议形状**（`checks/baseline.py` 按此解包）；带 inode 的四元组走
-#: :meth:`HashCheckpoint.get_full`，外部只实现这三个字段也不会被打断。
 ProgressRow = tuple[str, int, float]
-#: 库内行：``(digest, size, mtime, inode)``
-StoredRow = tuple[str, int, float, int]
 
 
 def session_key(*, roots: Sequence[str], algorithm: str, host: str = "localhost") -> str:
@@ -99,11 +95,11 @@ class HashCheckpoint:
         self.restarted = bool(info.get("_restarted"))
 
         #: 库里已有的进度（上一轮中断留下的）—— 这才是"断点续检"复用到的部分
-        self._stored: dict[str, StoredRow] = state.hash_progress_load(session)
+        self._stored: dict[str, ProgressRow] = state.hash_progress_load(session)
         self._initial_done = len(self._stored)
         #: 本轮算过、尚未落盘。用 dict 而不是 list：同一个 path 只留最新一条，
         #: 否则"算完又重算"会让进度条出现 7/5 这种数字
-        self._pending: dict[str, StoredRow] = {}
+        self._pending: dict[str, tuple[str, str, int, float]] = {}
         self._last_flush = time.monotonic()
         #: 本轮真正新算的文件数（用来回答"这次省了多少"）
         self.new_hashes = 0
@@ -119,26 +115,17 @@ class HashCheckpoint:
         先查上一轮遗留，再查本轮已算 —— 后者能省掉"采集基线刚算完、比对阶段又算一遍"。
         本轮命中的那一份同样要过 stat 复核（调用方做），所以不存在"用旧值冒充新值"。
         """
-        row = self.get_full(path)
-        return None if row is None else (row[0], row[1], row[2])
-
-    def get_full(self, path: str) -> StoredRow | None:
-        """同 :meth:`get`，但多给一个 ``inode``（第四项判据，FR-9.1）。
-
-        单独开一个方法而不是把 ``get`` 改成四元组：``get`` 是已经对外公布的协议
-        形状，别人按三个字段解包；改形状会让对方在解包处直接崩。调用方用
-        ``getattr(progress, "get_full", None)`` 探测，探测不到就退回三项比较。
-        """
         row = self._stored.get(path)
         if row is not None:
             self._reused_paths.add(path)
             return row
-        return self._pending.get(path)
+        fresh = self._pending.get(path)
+        if fresh is not None:
+            return (fresh[1], fresh[2], fresh[3])
+        return None
 
-    def put(
-        self, path: str, digest: str, size: int = 0, mtime: float = 0.0, inode: int = 0
-    ) -> None:
-        self._pending[path] = (digest, int(size), float(mtime), int(inode))
+    def put(self, path: str, digest: str, size: int = 0, mtime: float = 0.0) -> None:
+        self._pending[path] = (path, digest, int(size), float(mtime))
         self.new_hashes += 1
         if len(self._pending) >= self.batch_size or self._due():
             self.flush()
@@ -157,14 +144,11 @@ class HashCheckpoint:
         if not self._pending:
             self._last_flush = time.monotonic()
             return 0
-        # 库里按 (path, digest, size, mtime, inode) 存；内存里用 path 做键，落盘时才补回去
-        batch: list[tuple[str, str, int, float, int]] = [
-            (path, row[0], row[1], row[2], row[3]) for path, row in self._pending.items()
-        ]
+        batch = list(self._pending.values())
         self._pending.clear()
         written = self.state.hash_progress_save(self.session, batch)
-        for path, digest, size, mtime, inode in batch:
-            self._stored[path] = (digest, size, mtime, inode)
+        for path, digest, size, mtime in batch:
+            self._stored[path] = (digest, size, mtime)
         self.state.hash_session_update(self.session, done=len(self._stored), total=self.total or None)
         self._last_flush = time.monotonic()
         return written
@@ -222,14 +206,8 @@ class HashCheckpoint:
         }
 
 
-def prune_sessions(
-    state: Any, *, keep_days: int = 7, now: float | None = None, dry_run: bool = False
-) -> int:
-    """清理过期的**已完成**会话记录。未完成的断点永不自动删 —— 那正是要保留的东西。
-
-    ``dry_run`` 只数不删，用于"先看看会删掉什么"。定时任务里也该先跑一次 dry-run
-    再上线：`keep_days` 配错时，删掉的是"还能回答『上次什么时候检的』"的历史。
-    """
+def prune_sessions(state: Any, *, keep_days: int = 7, now: float | None = None) -> int:
+    """清理过期的**已完成**会话记录。未完成的断点永不自动删 —— 那正是要保留的东西。"""
     from datetime import datetime as _datetime
 
     cutoff = (now or time.time()) - keep_days * 86400
@@ -242,9 +220,8 @@ def prune_sessions(
         except ValueError:
             continue
         if finished < cutoff:
+            state.hash_session_delete(row["session"])
             removed += 1
-            if not dry_run:
-                state.hash_session_delete(row["session"])
     return removed
 
 

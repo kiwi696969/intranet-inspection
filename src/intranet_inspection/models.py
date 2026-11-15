@@ -67,11 +67,15 @@ class Evidence:
     reproduce: str = ""
     hash_diff: str | None = None
     config_ref: str | None = None
-    #: 命中行的**总数**（可能大于 ``len(raw_lines)``）。``None`` = 未统计。
-    #: 报告要写「原始行（显示 5/37 行）」而不是「仅显示前 5 行」——
-    #: 后者说不出截掉了 32 行还是 1 行，而这两者对"会不会漏掉关键行"完全不同。
+
+    #: 命中行**总数**（可能远大于 ``len(raw_lines)``）。
+    #:
+    #: ``None`` 与 ``0`` **不等价**：``0`` 是断言"一条都没命中"，``None`` 是"这轮没统计"。
+    #: 报告侧只允许把 ``None`` 渲染成"总数未统计"，**绝不允许拿 ``len(raw_lines)`` 冒充分母**
+    #: —— 那个分母恒等于分子，写出来是 5/5，比不写更误导。
     raw_lines_total: int | None = None
-    #: ``raw_lines`` 实际保留的条数。与 ``raw_lines_total`` 一起给，报告层不必自己数。
+    #: ``raw_lines`` 实际保留的条数。``None`` 表示没填，报告侧可用 ``len(raw_lines)`` 补显示数
+    #: （**只补分子，不补分母**）。
     raw_lines_shown: int | None = None
 
     def is_complete(self) -> bool:
@@ -108,6 +112,9 @@ class Evidence:
         2. **不截断**：早期只取前 3 条，第 4 个文件的差异会被忽略 → 不同问题撞指纹
         3. **分隔符归一**：``C:////a.log`` 与 ``C:/a.log`` 必须算同一个（大小写**不**归一，
            Linux 上大小写不同就是两个文件）
+
+        另外 ``raw_lines_total`` / ``raw_lines_shown`` **不进摘要**：它们随命中行数变化，
+        进了指纹就等于每次日志增长都换一个指纹，去重与冷静期库全部失效。
         """
         paths = {
             _normalize_path(_LOCATOR_LINE_SUFFIX.sub("", location.strip()))
@@ -123,6 +130,22 @@ class Evidence:
         if self.config_ref:
             parts.append(self.config_ref.strip())
         return "|".join(parts)
+
+
+#: 指纹算法版本号（契约 §二）。**给引擎状态库用**，不是报告层/告警层的前置依赖。
+#:
+#: 改算法必须 +1：引擎的 `hash_progress` 那类库里存着旧算法的指纹，版本号不变就分不清
+#: "指纹变了"和"问题变了"。升级首轮会把已抑制的告警全部重报一遍。
+#:
+#: **谁在用**（2026-11-13 核过）：C 侧去重库**不读**这个常量 —— 它用
+#: `Evidence.stable_token()` 算指纹，`alert_state.json` 里也不存算法版本号。
+#: 所以补这个常量对 C 侧零影响，不要把它当成"清库开关"。
+#:
+#: 版本史：
+#:   1 → ``sha256(rule_id | subject | evidence.summary())``（含行号与哈希值，不稳定）
+#:   2 → ``sha256(rule_id | subject | stable_token())``（去掉行号/哈希）
+#:   3 → ``sha256(rule_id | host | subject | stable_token())``（补 host，多主机不互相吞）
+FINGERPRINT_ALGO = 3
 
 
 @dataclass
@@ -188,6 +211,8 @@ class Finding:
                 "reproduce": self.evidence.reproduce,
                 "hash_diff": self.evidence.hash_diff,
                 "config_ref": self.evidence.config_ref,
+                # 契约 v1.3：两个可选的计数。落库后读回来必须仍是原值 ——
+                # 否则报告里的「显示 5/37 行」会在一次增量巡检后变回「总数未统计」。
                 "raw_lines_total": self.evidence.raw_lines_total,
                 "raw_lines_shown": self.evidence.raw_lines_shown,
             },

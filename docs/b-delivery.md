@@ -4,7 +4,8 @@
 |---|---|
 | 负责人 | B（数据采集与完整性） |
 | 覆盖里程碑 | M1（第 1 周，11-04~11-10）· M2（第 2 周，11-11~11-17）· **M3（第 3 周，预处理 + 哈希校验）** |
-| 基线版本 | **骨架 v1 + 接口契约 v1**（初版按 v0 编写，已按 v1 §三/§5.3/§5.4 对齐，差异见第二节末尾） |
+| 基线版本 | **B `-v3`（B 合并 A `M3M4` 的树）**；契约侧见 4.23 —— A 公告的 v1.3 字段已按原文补齐，但 A 的包内 `contract.md` 仍是 **v1.2**（16426 B） |
+| 本次变更 | **v4（11-13 晚）**：只做 4.23 一节 —— `Evidence.raw_lines_total/shown` 落地 + 三处 checker 补齐 + 11 条用例 |
 | 建议分支 | `feature-reader-base`（从 `dev` 拉出，按契约 §七 提 PR，至少一人 review） |
 | 交付形态 | 3 份文档 + 1 份提案 + 3 个模块（reader / preprocess / checks，共 12 个文件）+ 3 个脚本 + 2 个新样本 + **229 项测试** |
 
@@ -691,7 +692,7 @@ C 的报告里同时出现 `var/demo/target/etc/passwd` 与
 | 同文件 `test_every_enabled_rule_points_at_a_callable_checker` | 启用的规则必须能无参实例化 |
 | `docs/checker-integration.md` | 给引擎的装配说明：`build_checker` 写法、`ctx.extras` 五个键的语义、并发切分、异常与超时口径、性能特征、接线自检清单 |
 
-**当前全量 690 passed**；`verify_rules.py` 里 `sudo_failure` 从「命中 1 条」变为「命中 0 条」，
+**当前全量 710 passed**；`verify_rules.py` 里 `sudo_failure` 从「命中 1 条」变为「命中 0 条」，
 这才是阈值 5 该有的结论。
 
 > 给 A 的一条建议：`verify_rules.py` 的 `[ok]` 只证明"checker 跑起来了"，
@@ -786,7 +787,7 @@ def _platform_mode(st_mode: int) -> int:
 `runner` / `task` / `state` / `checkpoint` / `coverage` / `params`，以及 `config/` 五件套）。
 这才是真正的主线，我这一版是**在它之上合并**的，不再是我自己的骨架上叠。
 
-**合并结果：690 passed**（A 576 + B 的 5 个 checker 与相关修复 − 合并时删掉的过期用例），
+**合并结果：710 passed**（A 576 + B 的 5 个 checker 与相关修复 − 合并时删掉的过期用例），
 `tools/verify_rules.py` **12 条规则全 `[ok]`**，`tools/check_tests_unique.py`
 618 个用例定义无重名，`check_compliance.py` 自检通过。
 
@@ -849,7 +850,7 @@ def _platform_mode(st_mode: int) -> int:
 
 ### 4.18 同步 A 的 `1080733` 规则改动 + 交付 `expect_hits` 的判定依据（11-12 23:00）
 
-合并包 `-v2`（**690 passed**）相对 `-v1` 只有三处差异，都跟 A 当晚的 `1080733` 有关。
+合并包 `-v2`（**710 passed**）相对 `-v1` 只有三处差异，都跟 A 当晚的 `1080733` 有关。
 
 #### 4.18.1 同步了两处已定的规则改动
 
@@ -917,6 +918,698 @@ else:
 
 ---
 
+### 4.19 `rules/compliance.yaml` 归属：不再随 B 的包分发（11-13）
+
+**事实**：A 的主干里这份文件一直是 **2311 B / 9 条映射 / `clauses` 只到 8.1.4.4** 的旧副本，
+而 C 的真实版本是 **10046 B / 12 条映射 / 10 个条款**。查 git 历史，主干上只有 `c1d8546` 一个版本
+—— 就是随 B 的包进去的。**从 M2 起一直在错**，直到 `check_compliance.py` 报缺才被看见。
+
+**为什么会每次合都退一次**：`rules/` 目录下 `builtin.yaml` 归 B、`compliance.yaml` 归 C，
+而合并按"目录整块取"或"谁的分支更新"取舍 —— 数据文件被当成"B 的文件"保留，把 C 的盖掉。
+
+**处理**（两边都做了）：
+
+| 侧 | 措施 |
+|---|---|
+| 数据 | 已从盘上取 C 的版本（10046 B，md5 `2d2a5385c5ccd4cf7bb405a5823c4d28`，与 C 声明一致）替换本仓库那份 2311 B 旧副本 |
+| 打包 | **仍然带它**（就是 C 的正确版本）。先试过"排除"，结果包跑不起来：`check_compliance` 报文件缺失、4 条 CLI 用例红 —— 交付包必须是一棵能独立跑的树 |
+| 闸门 | `tests/test_checks_registry.py::test_compliance_yaml_covers_every_rule`：断言 12 条规则全有映射、10 个条款标题齐全。**退化成旧副本立刻红**，不用等 `check_compliance` 报缺 |
+| 工具 | `check_compliance.py` 不再报"web 三条无映射 + 缺 8.1.4.5~10" —— 那几条本来就是我包里旧副本的症状，不是 C 漏配 |
+
+**一条方法论留档**：核这类文件**不能看资产列表里的 `size` 字段**。盘上这份的 `size` 元数据
+一直卡在 2311 从没更新过（C 和我都被它骗过），必须下载后看字节数与计数：
+
+```bash
+curl -sSL -o /tmp/c.yaml "<download_url>"
+wc -c </tmp/c.yaml                              # 10046
+grep -c '^  [a-z_]*:' /tmp/c.yaml               # 12 条映射
+grep -o '"8\.1\.4\.[0-9]*":' /tmp/c.yaml | wc -l  # 10 个条款
+```
+
+---
+
+### 4.20 六个 checker 接受规则级 `level`（A 修正后的口径）
+
+A 最初给的口径是"params 加 `level`、构造 Finding 时 `p.level or 默认`"。我复核时发现它**漏了前提**：
+`suid_scan` 一个实例出两种等级（SUID high / SGID medium）。只加一个字段，会把"主等级"和
+"降级依据"压成同一个值 —— 站点把 SUID 改成 low，SGID 那条也跟着变 low，内部梯度就没了。
+
+**最终口径**（A 复核确认）：
+
+> `level` **只覆盖主等级**，次要等级由主等级**相对推导**（降一档 `high→medium→low→info`）。
+> 没配 `level` 时完全保持原有默认。
+
+落成 `checks/_common.py` 的三个纯函数：`parse_level()` / `downgrade()` / `resolve_levels()`，
+六个 checker 各自在 `run()` 里算一次：
+
+| checker | 主等级（可覆盖） | 次要等级（推导） |
+|---|---|---|
+| `suid_scan` | SUID / 高危目录 | SGID 低一档 |
+| `perm_scan` | 全局可写 | 同组可写低一档 |
+| `passwd_audit` | UID 0 / 空口令 | 系统账号可登录低一档 |
+| `config_audit` | 命中禁止值 | 不够严格 / 未显式配置低一档 |
+| `cron_scan` | 可疑定时任务 | 无（只一档） |
+| `file_integrity` | 被修改 / 被删除 | 基线外新增低一档 |
+
+新增 `tests/test_checks_level.py`（17 条），其中两条是这次的关键：
+
+- `test_suid_level_override_drives_both_tiers`：`level: low` 时 SUID 是 low、**SGID 是 info**（仍低一档）
+- `test_all_six_checkers_accept_injected_level`：遍历 6 个 checker 确认 params 都有 `level` 字段 ——
+  没有这个字段，引擎会按字段过滤掉、**静默丢弃**，配置看起来生效、实际不生效
+
+---
+
+### 4.21 `cron_scan` 的测试：从"读 yaml"补回"行为断言"
+
+昨天我把测试里手抄的 `PATTERNS` 改成从 `builtin.yaml` 读，解决了"测试与配置脱节"。
+**但这引入了一个反向风险**（A 与 C 同时提）：yaml 改错了，测试跟着错，一样全绿 ——
+读 yaml 只能证明"两边一致"，证明不了"规则是对的"。
+
+现在是两头都有：
+
+| 用例 | 防什么 |
+|---|---|
+| `PATTERNS = _cron_patterns()`（读 yaml） | 配置改了、测试没跟上 |
+| `test_builtin_patterns_detect_required_cases` | 4 类必须命中的命令（curl\|bash、wget\|sh、`/dev/tcp` 反弹、`base64 -d \| sh`）—— yaml 正则被改坏就红 |
+| `test_builtin_patterns_ignore_benign_cases` | 3 类正常运维任务不得误报（backup / find -delete / rsync） |
+
+后两条验的是**检出能力与误报控制**，与 yaml 的写法无关。
+
+---
+
+### 4.22 `check_compliance.py` 的误报：改成按装配结果判（A 接 CI 的前置）
+
+原实现要求「复用同一个 checker 的规则必须手写 `params.rule_id`」，否则报错。这条在**当前链路**上不成立：
+引擎 `engine/params.py::build_params` 会强制注入 `rule_id = rule.id`（injected 键，不参与未知键校验），
+yaml 里写不写都拿得到。继续按字面判就是天天红的假告警 —— A 因此拒绝把它接进 CI。
+
+现在按**装配后的结果**判：走 `engine.params.instantiate()`（与线上同一条路径），
+断言 `params.rule_id == rule.id`。写错仍然报错；没写不算错。
+
+两个实现细节值得记：
+
+1. 工具本身不 import 包，所以要自己把仓库根的 `src/` 加进 `sys.path`
+2. 光导入包还不够 —— **还要 `from intranet_inspection import checks` 触发 `@register` 自动发现**，
+   否则注册表是空的、装配全部报 `KeyError: 未注册的 checker`
+
+---
+
+### 4.23 契约 v1.3 的 `raw_lines_total` / `raw_lines_shown`：三处补齐（11-13 晚，v4）
+
+C 在报告里等这两个数等了两轮，原因一直写的是「卡在我的基线上」。这轮把「为什么卡」查到了根上，
+结论比"基线旧"更具体 —— **那份声称带 v1.3 的包，实际并不带。**
+
+#### 4.23.1 先纠正一条事实：`A-M3M4-v1` 不是 v1.3 契约包
+
+对照下载后的字节，不是凭印象：
+
+```
+$ unzip -p intranet-inspection-A-M3M4-v1 '*/docs/contract.md' | head -1
+# 接口契约 v1.2
+$ unzip -p ... | grep -c raw_lines_total
+0
+$ stat -c%s ...                                 # 16426，与 v1.0 稿同尺寸
+```
+
+同一目录里 `A-review-v1.1.zip`（11-12 22:14 那条说"v1.1 已落地"的那个包）也验不了 ——
+它的下载链接已经失效，且用 `zipfile` 打不开。所以我在盘上真正能核到的 A 包只有 `A-M3M4-v1`，
+它**没有任何 v1.3 内容**。
+
+后果不只是"我填不了"：`--builtin` 那侧 A 11-12 22:14 补进去的 `Finding.host` 参与指纹、
+`FINGERPRINT_ALGO = 3` 等改动，在我这棵树里也没有（`models.py` 与 A 包逐字节相同，
+`grep FINGERPRINT_ALGO` 无命中）。**C 的冷静期库按 `FINGERPRINT_ALGO` 决定是否清库，
+这个常量不在任何一份我能拿到的包里。**
+
+#### 4.23.2 按 A 11-12 22:14 那条留下的原文补（不是我猜的）
+
+在等不到包的情况下，`Evidence` 的两个字段按他公告的原文落地，不自行发挥：
+
+| 字段 | 语义（原文） | 我这边的实现 |
+|---|---|---|
+| `raw_lines_total` | 命中行**总数**（可能大于 `len(raw_lines)`） | 可选、默认 `None` |
+| `raw_lines_shown` | `raw_lines` 实际保留的条数 | 可选、默认 `None` |
+
+`None` ≠ `0` 写进了字段注释：`0` 是断言"一条都没命中"，`None` 是"这轮没统计"。
+报告侧只许把 `None` 渲染成"总数未统计"，**不允许拿 `len(raw_lines)` 冒充分母** ——
+那个分母恒等于分子，写出来是 5/5，比不写更误导（A 原话）。
+
+#### 4.23.3 三处 checker 的口径（这部分是真正要人定的）
+
+三个自己拼 `raw_lines` 的 checker 现在都会填，但**分母取什么**不是唯一解，我按"读者拿来判断
+漏没漏"的原则定的：
+
+| checker | `total` 取什么 | 为什么 |
+|---|---|---|
+| `cron_scan` | **该定时文件的总行数** | 每条结论只带 1 行，`shown` 恒为 1；分母若取"命中数"恒等于 1，报告写「显示 1/1 行」会被读成"这个文件只有一行" |
+| `config_audit` | **sshd_config 的指令行数**（空行、纯注释不计） | 真实 `sshd_config` 一两百行注释，按非空行算分母约 200，「显示 1/200 行」像"只抽查了 1/200"，其实 12 条指令全看过了 |
+| `passwd_audit` | **该证据实际来自的那个文件**（`/etc/passwd` 或 `/etc/shadow`）的行数 | 一个 checker 读两个文件，分母混用会让「UID 0」和「空口令」两条证据的分母各自失真 |
+
+`evidence_from_events`（引擎侧）按 A 给的 `total=len(events), shown=len(picked)` 填，与原文一致。
+
+**一个顺带修掉的证据缺陷**：空口令那条原来只有 `locations` + `config_ref`，没有 `raw_lines` ——
+而 `/etc/passwd` 与 `/etc/shadow` 的前两段长得一样（`name:pwd`），只给"账号名 + 行号"
+无法自证来源。现在带上 shadow 的原始行（新增 `parse_shadow_empty_with_line()`，
+原 `parse_shadow_empty()` 签名不变、改为它的薄包装，外部调用方零改动）。
+
+#### 4.23.4 用例（11 条，`tests/test_raw_line_counts.py`）
+
+钉住的是口径，不是实现细节：
+
+1. **`None` ≠ `0`**：v1.3 之前落库的 Finding 没有这两个键，读回必须是 `None`
+2. **不进指纹**：`total=37/shown=5` 与 `total=3/shown=1` 的指纹必须相同 —— 否则日志一增长，
+   同一个问题每轮换一个指纹，去重与冷静期全部失效
+3. **落库再读回不变**：`to_dict → finding_from_dict` 三个取值（37/5、None、0）逐一验
+4. 三个 checker 各自的分母口径（含"读不到文件时不出伪造计数"）
+
+`tests/test_models.py::test_to_dict_shape` 同步加了两个键（原用例用 `set(...)` 断言精确形状，
+不加会红，这个红是对的 —— 它正是"落库字段漏了"的第一道闸门）。
+
+#### 4.23.5 实测
+
+```
+719 passed, 2 failed   # 两个失败与本次改动无关，见 4.23.6
+644 个用例定义，无用例被同名覆盖
+verify_rules：12 条全 [ok]
+check_compliance：自检通过（12 条映射 / 10 个条款 / 挂载 18 处）
+```
+
+#### 4.23.6 两个失败：不是我的改动，但也不是"改一下用例"就能了事
+
+`tests/test_cli.py::test_run_default_is_dry_run` / `test_run_no_dry_run` 在**未改动的 `-v3` 基线上同样失败**
+（先跑基线确认：`708 passed, 2 failed`），`A-M3M4-v1` 上却不失败。
+
+区别不在 `dry_run`（输出里 `dry_run=True` 明明是对的），在**退出码**：
+
+```
+发现：high 30 / medium 12 / low 0 / info 2；冷静期拦截 0 条
+exit 1
+```
+
+`run` 的 `--fail-on-high` 默认是 `True`（`cli.py:117`，FR-10.4 要求）。这两条用例跑的是**默认配置**
+（`config/example.yaml` → 真实 `/etc/passwd`、`/etc/ssh/sshd_config`），本机真有 30 条高危
+（SUID、非 root 的 UID 0、`sshd` 弱配置），于是退出码 1。`A` 那棵树里 5 个 checker 还是
+"尚未实现"，跑不出高危，所以 `576 passed` 全绿。
+
+也就是说：**这两条用例把"我跑的这台机器是干净的"当成了断言前提。** 它们测的是"影子模式是默认值"，
+不该被目标机的安全状况左右 —— 在一台真有问题的机器上（正好是本工具的目标场景）必红。
+
+两种改法，取向不同，`test_cli.py` 是 A 的文件，我不动：
+
+1. 用例显式传 `--no-fail-on-high`，只断言 `dry_run` 文本（最小改动，语义也最准）
+2. 或把 `--fail-on-high` 的默认值改成从配置读（`A` 11-13 说 C 的 CI 就是按退出码判的，动默认值要先跟她对齐）
+
+顺带一条给 A 的观察：这次跑出来的 `Finding.host` 全是 `localhost`，与 B 16:18 那条实测一致；
+本机 `/etc/passwd` 里有 `nova`、`dockremap` 两个非 root 的 UID 0 账号 —— 不是靶场造的，是真机上就有的。
+`passwd_audit` 报这两条是**对的**（它们在 `allow` 名单外），说明这个 checker 不是只在造出来的样本上能跑。
+
+---
+
+### 4.25 `file_integrity` 的 mtime 分支被整段复制了一份（11-14）
+
+给 `file_integrity` 补"沉默零条"用例时读源文件，发现 `findings_for()` 里 **`diff.touched` 那段被完整写了两遍**
+（同一个 `for` 循环、同样的 `Finding`、同样的标题）。后果不是崩溃，是**同一条提示产出两条一模一样的 Finding**：
+指纹相同，第一轮报告把"文件被动过"数成 2 条，第二轮又一起进冷静期 —— 数字对不上，但每条记录单看都合理。
+
+**为什么 900 多条用例全绿也没发现**：`touched` 只在 `ignore_mtime=False` 且"内容没变、mtime 变了"时才非空，
+而此前没有任何用例碰过 `touched`（`grep -rn touched tests/` 零命中）。这不是"测试写得少"，
+是**新增分支时没给分支配用例** —— `ignore_mtime` 这个参数从落地起就没有测试覆盖。
+
+处置：
+
+| 项 | 做法 |
+|---|---|
+| 重复块 | 删掉第二份 |
+| 产出侧兜底 | 新增 `_dedupe()`，键 `(rule_id, subject, title, level)`；**带 title** 是故意的 —— 只按前三项会把"同一文件、同一等级、但确实是两件事"的结论吞掉 |
+| 前置条件 | `findings_for()` 是公开方法，原来依赖"必须先跑过 `run()`"（`_main_level` 在 `run()` 里才算），直接调用就是 `AttributeError`。改为构造时 `_sync_levels()`，`run()` 再同步一次 |
+
+> 顺带用一个脚本扫了全仓"连续 8 行重复块"，另外 3 处命中都是测试里的 `subprocess.run(...)` 样板和
+> `build_baseline` / `diff_baseline` 各自的 `set_total` 样板 —— 属于重复但必要的模板代码，不是缺陷。
+
+### 4.26 "沉默零条"的守卫：命中数 = 差异数
+
+`file_integrity` 曾经永远产出 0 条（引擎没注入 `baseline_paths`），报告上"0 条高危"与"文件一个都没动"
+长得完全一样。**11-14 复核后收紧这句话**：`targets.baseline_paths` 现已由 A 注入
+（`engine/runner.py:425`），所以"恒 0 条"只成立于**站点配了落盘基线**的场景 —— 缺的是
+`extras["baseline_path"]`（读 `baseline.json` 的那个路径），此时 checker 会退化成"自己跟自己比"。
+细节见 4.28 末表。
+
+这类缺陷**不能靠 `expect_hits` 守** —— 那是把某个具体数字固化进测试，换个靶场就红。
+正确的断言是一条等式：
+
+```
+有基线、查得到文件时，命中数 == 基线差异数
+```
+
+新增 `tests/test_checks_integrity_silence.py`（8 条）：
+
+| 用例 | 守什么 |
+|---|---|
+| `test_hit_count_equals_diff_count` | 三态各一处 → 恰好三条，且主体集合完整 |
+| `test_zero_hits_means_zero_diff_not_zero_attempt` | 先断言基线非空，再断言 0 条 —— 空基线上的 0 条什么都证明不了 |
+| `test_no_duplicate_findings_when_same_diff_emitted_twice` | 直接喂重复差异，断言 2 条而非 4 条、指纹互不相同 |
+| `test_touched_reported_once_not_twice` | 只改 mtime → 恰好 1 条 INFO（4.25 那个缺陷的回归用例） |
+| `test_baseline_paths_extra_drives_roots_fallback` | `params.roots` 为空时走 `extras["baseline_paths"]`（内置规则的唯一兜底） |
+| `test_baseline_path_extra_loads_json` | `extras["baseline_path"]` 能加载落盘基线（**A 的注入点，接上即生效**） |
+| `test_loaded_baseline_and_inline_baseline_agree` | 同一份基线，落盘读回与内存直传结论、指纹必须一致 |
+| `test_missing_roots_still_reports_nothing_but_is_recorded` | 路径缺失时 0 条是正常的，但 `missing_roots` 必须留痕并可落盘往返 |
+
+后两条是给 A 的：`baseline_path` 一旦注入，`test_baseline_path_extra_loads_json` 立刻从"证明接口可用"
+变成"证明线上路径可用"。**现在它已经是绿的** —— 缺的只是引擎那一行赋值。
+
+另外补了一条覆盖面更大的闸门（`tests/test_checks_level.py`）：遍历**注册表**而不是写死六个名字，
+断言每个 checker 的 params dataclass 同时收得下 `rule_id` 与 `level`。少一个字段在引擎里不是报错，
+是**静默丢弃**（`engine/params.py::build_params` 按字段过滤）—— `rule_id` 丢了，Finding 会挂到 checker
+默认名上，等保映射按规则 id 找不到，报告写"未映射"。
+
+### 4.27 rebase 到 C 的 `C-M3M5-v7`（11-14）
+
+C 12:44 传了 v7（`PkmvnIchdJdw`，629874 B，174 条目）。按归属取文件，**没有整包覆盖**：
+
+| 来源 | 文件 | 说明 |
+|---|---|---|
+| C | `alert/` `report/` `compliance/` 三目录 | 含"抑制 vs 未判定"分拣（v6）、`compliance_problems` 与 `delivery_errors` 渲染（v7） |
+| C | `cli_report.py` / `cli_compliance.py` / `cli.py` | 报告入口与合规子命令 |
+| C | 5 个测试 | `test_suppressed_undetermined_split` / `test_cli_report_surface` / `test_compliance_defects` 等 |
+| C | `tools/check_compliance.py`（薄壳）/ `bench_large_log.py` / `package_c.py` | 她要求 `tools/` 只留壳，主逻辑在子命令 |
+| C | `pyproject.toml` / `ci.yml` / `config/example.yaml` / `README.md` | `jinja2` 提为**硬依赖**、覆盖率门槛 `--cov-fail-under=90` |
+| B（保留） | `checks/` `reader/` `preprocess/` `models.py` `engine/state.py` | 我的树比 v7 新：v1.3 两个计数、`FINGERPRINT_ALGO`、6 个 checker 的 `level`、`file_integrity` 别名 |
+
+**结果：963 passed**（882 个用例定义、无重名）。`verify_rules` 12 条 `[ok]`、`inspect compliance check` 自检通过。
+
+两个数要对上：C 说 v7 是 918 passed（她那棵树），我 908 + 她新增的用例 + 我新增 9 条 = 963。
+差异全部来自"两棵树各自持有对方没有的用例"，不是合并漏文件。
+
+**装完之后才暴露的那条，这轮真验了一遍**（不再只靠 `pyproject` 文本）：
+
+```
+$ python -m pip wheel . -w /tmp/whl --no-deps
+$ unzip -l /tmp/whl/*.whl | grep templates
+   13630  intranet_inspection/report/templates/report.html.j2
+   12015  intranet_inspection/report/templates/report.md.j2
+$ unzip -p /tmp/whl/*.whl '*/METADATA' | grep jinja2
+Requires-Dist: jinja2>=3.1
+$ pip install /tmp/whl/*.whl --no-deps --target /tmp/inst
+$ python -c "…generator…/templates/*.j2"
+['report.html.j2', 'report.md.j2']
+```
+
+**顺手修了薄壳工具里一个必崩的错**：`tools/check_compliance.py:49` 按 3 元解包 `result.uncovered`，
+而 `run_check()` 给的是 4 元 `(条款号, 标题, 原因, 下一步)` —— 只要存在未覆盖控制点（本仓库常态 6 个）
+就直接 `ValueError`。CI 跑的是子命令那份、不经过薄壳，所以一直没被发现。
+修法：按 4 元解包并补印"下一步"，与 `inspect compliance check` 的输出对齐。
+
+**两条口径数字（两轮 demo，`demo_site.py --tamper`）**：
+
+```
+第 1 轮  run 发现 high 8 / medium 2 / low 1 / info 2
+第 2 轮  run 发现 0 条，冷静期拦截 13 条                  ← 引擎口径（含 2 条未判定）
+         report 告警 0 条 / 抑制 11 条 / 结论完整 否（2 项未判定）   ← 报告口径
+```
+
+**这两个数不一致，是同一件事的两个视角，但文案会让人误读**（见第五节第 6 条）：
+引擎那 13 条里混着 2 条"权限位不可信、本轮未判定"，它们从来没被"冷静期拦截"，只是也没发出。
+报告层已按 C 的 `suppressed_active()` 分拣成 11 + 2；`engine/runner.py:197` 那行仍写"冷静期拦截 13 条"。
+
+---
+
+### 4.28 快照回放 × 增量缓存：三个"看起来成功"的坑（11-14，M6 的 B 侧）
+
+M6 把我的活写成"快照回放打磨 + 与增量缓存协同"。先查覆盖：
+
+```
+$ grep -rln snapshot tests/ | xargs grep -ln "checkpoint\|hash_progress\|source_cache"
+（无输出）
+```
+
+**两套机制从来没在同一个用例里出现过。** 而它们的假设是冲突的 —— 增量层的判断依据是
+`inode/size/mtime` 没变，而快照清单里**原样保存了采集时的 `inode/size/mtime`**。
+实测暴露三个层次不同的问题：
+
+| # | 现象 | 归属 | 严重度 |
+|---|---|---|---|
+| 1 | `SnapshotReader` 没有 `expand_sources` → `collect_paths` 直接 `AttributeError` | B（`reader/snapshot.py`） | **致命：回放根本跑不起来** |
+| 2 | 哈希断点被回放复用 → 快照里是 B、断点里是 A → 报 0 条 | B（`checks/file_integrity.py`） | 高：结论错 |
+| 3 | 源缓存命中 → 回放没读快照，`reused_sources=True`、`iter_lines` 调用 0 次 | A（`engine/runner.py`） | 高：演示会翻车 |
+
+**① 回放里跑不了完整性检查。** `baseline.collect_paths()` 调的是
+`reader.expand_sources(...)`，而 `SnapshotReader` 只有 `glob()`。于是任何走文件基线的
+规则（含内置 `file_integrity`）在回放时抛 `AttributeError`；引擎按"单条任务失败不中断整轮"
+接住，报告上那条规则表现为失败 —— 在一份"100% 通过"的报告里，这个失败很容易被读成"没问题"。
+
+修法：给 `SnapshotReader` 补 `expand_sources` / `_expand_one`，三分支与 `FileReader` 对齐
+（通配符走 `fnmatch`、目录按 `目录/` 前缀、单文件精确命中），`missing` 三档语义不变。
+
+**② 断点里的哈希不是快照里的哈希。** 断点按 `(roots, algorithm, host)` 存 digest，
+同机回放与真机那轮**共用同一个会话**。于是出现这一幕（用例 `test_file_integrity_ignores_
+hash_progress_on_replay` 就是这个场景）：真机文件是 A，快照里是 B（等长、同 mtime），
+断点说"还是 A、没变" → 回放结论是**"文件未被修改"**。
+
+更糟的是 size/mtime **不在 sha256 覆盖范围内**：`verify()` 只校验字节，改清单里的
+`mtime` 它照样通过（`test_manifest_metadata_is_outside_the_hash_checksum` 证明了这点）。
+一次 `cp -p`、一次归档还原、一次手工改清单，都能让"没变"这个前提成立而内容已经不同。
+
+修法：`SnapshotReader.is_replay = True`（`FileReader.is_replay = False`），
+`file_integrity` 在回放态把 `hash_progress` 丢掉、一律实算。代价是回放慢一点，
+换来"回放算出的哈希一定来自快照" —— 证据链工具在这件事上没有省时间的余地。
+
+**③ 引擎的源缓存（A 侧，已记录未修改）。** 实测：
+
+```
+第1轮 真机：findings 1 条  reused={'auth': False}
+第2轮 回放：reused={'auth': True}   iter_lines 调用 0 次   warnings 空
+```
+
+报告上"复现成功"，实际一个字都没读。修法只需一行（复用分支前判 `is_replay`），
+但 `engine/runner.py` 是 A 的文件，我用 `xfail(strict=True)` 把缺口钉住了：
+他一接上，这条会 XPASS 并让 CI 红，提醒删标记 —— 让"已知缺口"不会安静地变成"以为已修好"。
+
+**顺带纠正我自己说错的一句**：`targets.baseline_paths` **A 已经注入了**
+（`engine/runner.py:425`），所以"完整性规则永远 0 条"这句只成立于**有落盘基线**的场景 ——
+缺的是 `extras["baseline_path"]`（读 `baseline.json` 的那个路径）。两者不是一回事：
+
+| 注入项 | 状态 | 缺了会怎样 |
+|---|---|---|
+| `extras["baseline_paths"]`（采集根） | 已注入 | —— |
+| `extras["baseline_path"]`（落盘基线） | **未注入** | 配了 baseline 文件的站点仍然"自己跟自己比" → 恒 0 条 |
+
+**本轮结果：968 passed + 1 xfailed（888 个定义、无重名）。**
+
+---
+
+### 4.29 回放与真机逐条对齐：又挖出两个"只差一点点"的坑（11-14 续）
+
+4.28 修完，真机与回放的结论**条数**对上了（13 ↔ 13），但**指纹**仍有 1 条不同。
+继续追，是两个各自独立的口径问题 —— 而且都不只在 Windows 上出现。
+
+**① `glob` 的语义差一个星号。** `FileReader.glob` 走 `glob.glob`（`*` **不跨**目录），
+`SnapshotReader.glob` 走 `fnmatch.fnmatch`（`*` **跨**目录）。于是 `/etc/*` 在回放里
+连 `/etc/cron.d/backdoor` 一起匹配 —— **非递归扫描静默变成递归**：
+
+```
+真机 iter_entries('/etc') → [/etc, /etc/passwd, /etc/shadow]            3 条
+回放 iter_entries('/etc') → [/etc/cron.d/backdoor, ..., /etc/shadow]    5 条
+```
+
+后果是那条"有 N 个路径无法判定权限位"的 INFO 数字不同 → 指纹不同 → 回放后这条提示
+被当成新告警又发一次。修法：把 glob 模式翻译成正则（`**/` → `(?:.*/)?`、`*` → `[^/]*`、
+`?` → `[^/]`、`[...]` 原样），语义与 `glob.glob` 对齐。
+
+**② 目录在快照里是"隐式"的，但它也是审计对象。** 快照只存文件，所以回放时
+`stat('/etc')` 原本直接抛 `SnapshotFileMissing`，`iter_entries` 就把目录跳过了；
+而真机那一轮会把 `/etc` 本身算进"无法判定"（Windows 上 mode 恒为 0）。差 1 条 → 指纹又不同。
+
+修法：`stat()` 对"其下有文件的路径"返回 `mode=0 / size=0 / inode=0` —— 只知道**它当时存在**，
+其余一律"未知"。**不编造 `0o755`**（那会让权限类检查判"合规"，等于替历史数据编结论），
+也**不抛错**（目录本身有意义，抛错就让两边结论对不上）。
+
+> 这条修完，暴露的是这套格式的真实局限：**目录的权限位从来没被采集过**。
+> 真机上一台 `/etc` 被改成 777 的机器会被报出来，回放那份快照报不出来 —— 因为清单里没有目录条目。
+> 想彻底消除，得把目录条目录进清单（v3 清单的事，本期不做）。
+> 现在至少两边**说得一致**：回放会把该目录列进"无法判定"，而不是假装它合规。
+> 受影响的用例 `test_suid_detected_from_replay` 已按新口径改写，并把这个局限写在用例里。
+
+**端到端验收口径（M6 的"可复盘"）**：
+
+```
+同一份配置 + 同一份快照
+  真机 FileReader         13 条（high 8 / medium 2 / low 1 / info 2）
+  回放 SnapshotReader     13 条（high 8 / medium 2 / low 1 / info 2）
+  逐条 (指纹, 规则, 主体, 等级) 完全一致 → True
+```
+
+这条比对已经固化成用例 `test_replay_conclusions_match_live`：以后任何一处口径漂移，
+它会直接红，而不是等到答辩时才发现"回放和真机说的不一样"。
+
+**本轮结果：971 passed + 1 xfailed（891 个定义、无重名）。**
+
+---
+
+### 4.30 瓶颈定位：92% 在解析，而不是 IO（11-14 续，M7 分工）
+
+M7 验收要"10 万行耗时可接受 + 连续运行 24h 无内存增长"。C 的 `tools/bench_large_log.py`
+已经能量端到端（她那边的结论是"95% 在 reader+preprocess"），但那个粒度决定不了
+**优化哪一行**。所以加 `scripts/bench_stages.py`，把一次巡检拆成五段。
+
+**实测（10 万行 / 12.4 MB，本机 Windows / Python 3.13 / NVMe）：**
+
+| 段 | 耗时 | 占比 | 吞吐 |
+|---|---|---|---|
+| ① 只读（分块 + 切行） | 70 ms | 3.6% | 1425 万行/s |
+| ② 解码（编码链） | 3 ms | 0.1% | —— |
+| ③ 解析（读 + 解码 + 字段抽取） | 1802 ms | **91.9%** | 55.5 万行/s |
+| ④ 聚合（按 user+ip 计数） | 31 ms | 1.6% | 3262 万行/s |
+| ⑤ 规则正则匹配 | 54 ms | 2.8% | 1838 万行/s |
+
+**结论：改 IO 一点用没有**（读 + 解码合计 4%）。真要提吞吐，只能在解析段里动。
+
+再用 `cProfile` 把解析段拆开（3 万行样本）：
+
+| 函数 | 自身耗时 | 累计 | 说明 |
+|---|---|---|---|
+| `fields.build_fields` | 0.117 s | 0.425 s | 每行构造字段 dict |
+| `parsers.parse_syslog` | 0.116 s | 0.857 s | 每行一次正则 + 分支 |
+| `fields.validate_fields` | 0.102 s | 0.138 s | 每行跑一遍校验器 |
+| `fields.normalize_value` | 0.077 s | 0.126 s | 15 万次（每行 5 个字段）|
+| `timestamps.parse_iso8601` | 0.038 s | 0.163 s | 含每行一次 `re.search` 截断小数 |
+
+**这不是"某一处慢"，是"每行都要干五件事"，而且摊得很平** —— 任何单点微优化最多
+省 10~20%。真正的杠杆是**跳过不需要的活**：
+
+> 引擎知道"哪个数据源被哪条规则用到"。现在无论有没有规则关心 `auth.log`，
+> 每行都会被完整解析成 `Event`（含 5 个字段 + 时间戳 + locator）。
+> 如果先按规则的 `source` + 前缀特征筛一遍，只对"可能有用的行"做完整解析，
+> 吞吐能往上走一个量级。这是 `engine/`（A）与 `preprocess/`（B）的接口问题，
+> 需要 A 决定要不要做 —— 我不单方面改 pipeline 的对外语义。
+
+另外两条低成本项（等上面那条决定后再动，避免白做）：
+`parse_iso8601` 里每行都跑一次 `re.search` 只为了截断小数位，可以先用
+`len()`/`in` 判断；`build_fields` 对同一来源的相同取值为空字段可以复用常量 dict。
+
+**24h 稳定性的缩短版已进 CI**：`test_steady_state_memory_does_not_grow` 连跑 5 轮，
+每轮 `gc.collect()` 后取 `tracemalloc` 当前堆，判据两条 —— 首末差 < 1 MB，
+且**任一轮相对上一轮的增量 < 512 KB**（只看首末的话，中间涨两次又被一次回收抹平会漏掉）。
+
+**本轮结果：973 passed + 1 xfailed（893 个定义、无重名）。**
+
+---
+
+### 4.31 异常输入的边界：UTF-16 日志原来是"整份读成乱码"（11-14 续，M7）
+
+M7 要"边界与异常用例"。逐条试了五种会让读取路径失手的输入，**发现一个真缺陷**：
+
+| 输入 | 修前行为 | 修后 |
+|---|---|---|
+| UTF-16（带 BOM）日志 | **整份读成乱码**：`'\ufeff2026-...'` 加一个 `'\x00'` 行 | 正确解码，中文正常，BOM 不进正文 |
+| 2 MB 单行 | 截断到 1 MB（本来就对） | 不变，补上"峰值内存不随文件涨"的用例 |
+| 二进制文件 | 切出若干段、不崩（兜底编码生效） | 不变，补用例钉住 |
+| 只有 `\r` 换行 | **静默变成 1 行** | 发一条明确警告 + 给出转换命令 |
+| 读取中被 truncate | 正常结束 | 不变，补用例 |
+
+**UTF-16 那条的根因**：`iter_lines` 按 `b"\n"` 切字节，而 UTF-16LE 里换行是 `\n\x00` ——
+切点落在字符中间，每段都 `UnicodeDecodeError`，退到兜底编码后成乱码；下游解析全失败，
+报告"0 条"。而 CLI 上明明显示"读到 27 行"。这类"读到了但读错了"比读不到更危险。
+
+修法：`detect_encoding` 已经能靠 BOM 认出 `utf-16`，但切行逻辑没跟上。现在识别到宽字符
+编码族（`utf_16*` / `utf_32*`）就改走文本流（`io.TextIOWrapper`），换行边界交给 Python。
+两个取舍写在代码里：宽字符路径**不做轮转跟随**（边际需求，重开流要重建解码器状态）、
+**截断按字符数**而非字节数。
+
+**CR 换行**没做支持（改热路径去兼容一个几乎不存在的格式不值），但**必须出声**：
+样本里有 `\r` 却没有 `\n` 时打一条警告，并给出 `tr '\r' '\n'` 的转换命令。
+不出声的后果是"1 行 → 解析失败 → 0 条高危"，而人看到的是"读到了 1 行"，会以为文件是空的。
+
+**新增 `tests/test_reader_hostile_inputs.py`（13 条）**，其中三条属于"修过之后才成立"
+（UTF-16、CR 告警、超长行计入 `truncated_lines`），其余是钉子：二进制不崩、NUL 不被吞、
+读取中被 truncate 不抛、空文件/末尾无换行的行数不多不少（差一会让断点续读的 `start_line` 整体错位一格）。
+
+**本轮结果：986 passed + 1 xfailed（903 个定义、无重名）。**
+
+---
+
+### 4.32 缓存与断点的生命周期：清库只花时间，不花正确性（11-14 续）
+
+状态库有五张表，"忘了会怎样"各不相同。这件事以前散在代码注释里，没人能一眼说清，
+于是很容易出现两种相反的误判：**该清的没清**（库越跑越大）、**不该清的清了**（以为清库能修问题）。
+现在把口径写成一张表 + 一组可执行的不变量。
+
+| 表 | 存什么 | 键 | 忘了的后果 | 会不会改变结论 |
+|---|---|---|---|---|
+| `finding_seen` | 指纹 → 首次 / 最近出现 | `fingerprint` | 同一问题重新进入告警（**这是预期效果**，演示"去重吞了告警"时靠它复原） | **不会**（结论还在，只是又发一次）|
+| `source_state` | 每个日志源上一轮的签名与结论 | 源名 | 下一轮全量重解析 —— **慢** | 不会 |
+| `hash_session` | 哈希断点会话（含未完成标记） | `(roots, algorithm, host)` | 下一轮重开一个会话 | 不会 |
+| `hash_progress` | 逐文件已算 digest + size + mtime | `(session, path)` | 重新算哈希 —— **慢** | 不会 |
+| `run` | 每轮巡检的统计 | `run_id` | 历史曲线断了 | 不会 |
+
+**一句话口径：清库只花时间，不花正确性。** 任何一条用例变红，说明某处把"缓存"当成了"结论来源"。
+
+#### 什么时候该清
+
+| 场景 | 清什么 | 怎么清 |
+|---|---|---|
+| 演示"告警被去重吞掉了" | `finding_seen`（或整库） | `inspect state reset --yes`，下一轮全部重发 |
+| 怀疑断点记错了（文件在中断窗口被改过而 mtime 没变） | 该会话的 `hash_progress` | `inspect state progress --clear [-s <session>]` |
+| 守护模式长期运行 | 只清**已完成**且超过 N 天的会话 | `prune_sessions(keep_days=7)`（未完成断点**永不自动删** —— 那正是要保留的东西） |
+| 换机器 / 换配置 | 整库 | `inspect state reset --yes` |
+
+#### 什么时候**不该**清
+
+- **结论为空时不要清库求解**。0 条的原因是数据源缺失 / 不可读 / 没有基线 / 确实干净四种，
+  清库对这四种一个都不解决，只会让下一轮把现存问题重发一遍，看起来像"清库修好了"。
+- **`targets` 变了但库没清**是安全的：`source_state` 的签名里含配置摘要与规则摘要，配置一变签名就不匹配，
+  自然回到全量重跑。这一点在 `test_cache_lifecycle.py::test_source_cache_grows_per_source_not_per_line`
+  里间接守着（同一个源名、两份不同规模的文件，仍然只占一行）。
+
+#### 增长口径（跑一年会不会撑爆）
+
+| 表 | 增长单位 | 量级 |
+|---|---|---|
+| `source_state` | **每个日志源一行**（与行数无关） | 十几行 |
+| `hash_progress` | **每会话 × 每文件一行** | 会话是"每轮一个或按根路径"，清完即回收 |
+| `finding_seen` | 每个不同问题一行 | 千级；冷静期窗口内的条目才有意义 |
+| `run` | 每轮一行 | 守护模式 5 分钟一轮 → 一天 288 行（建议定期 prune）|
+
+**新增 `tests/test_cache_lifecycle.py`（4 条）**，守的就是上面那些"不会"：
+
+| 用例 | 守什么 |
+|---|---|
+| `test_reset_loses_memory_but_not_conclusions` | `state reset` 之后重跑，结论逐条相同，且 `reused=False` |
+| `test_cleared_hash_progress_recomputes_but_diff_is_identical` | 断点里存着旧哈希时，等长同 mtime 的改动**查不出来**（设计如此）；清掉断点就查出来了 —— 断点决定"要不要重算"，不决定"算出来是什么" |
+| `test_source_cache_grows_per_source_not_per_line` | 50 行与 5000 行的两份日志，`source_state` 都只有 1 行 |
+| `test_hash_progress_rows_scale_with_files_and_clear_to_zero` | 5 个文件 → 5 行；`hash_progress_clear` 归零 |
+
+> 第二条顺带把 `_unchanged_since()` 的设计取舍写实了：断点复用的前提是 `size` 与 `mtime` 都没变。
+> 巡检**中断窗口内**有人改文件、又保留了 size 与 mtime（`cp -p`、`touch -d`），续检就会漏报。
+> 这是"续检"这个功能的原生风险，代码注释里写着，现在用例也钉着 —— 要么接受，要么关掉 `resume`。
+
+**本轮结果：990 passed + 1 xfailed（907 个定义、无重名）。**
+
+---
+
+### 4.33 解析段的两处快路径：10 万行 −27%（11-14 续）
+
+4.30 的结论是"92% 在解析、成本摊得很平、单点微优化最多 10~20%"。既然如此，就把那 20% 拿掉，
+并且**先量再改、改完再量**。
+
+**改了两处，都是"改实现不改行为"：**
+
+| 位置 | 原来 | 现在 | 为什么安全 |
+|---|---|---|---|
+| `timestamps._truncate_fraction` | 每行一次 `re.search(r"\.(\d+)")`，只为把小数位截到 6 位 | 手写扫描：找小数点 → 数数字 → 切一刀 | 输出逐字节等价，`test_truncate_fraction_matches_old_behaviour` 用 7 组样本钉住（含纳秒、3 位、无小数、畸形输入） |
+| `fields.build_fields` | 拼完 dict 再跑整套 `validate_fields()` | 只保留"message 不能为空"一条 | dict 是自己刚拼的：键来自 `FIELD_KEYS`、action 已校验、int 已转、伪空值已归一 —— **自己检查自己**没有信息量，代价是每行一次 set 差集 + 两次全 dict 遍历 |
+| `fields.normalize_value` | 每个字符串都 `strip().lower()` 再比 | 先按长度剪掉长字符串（> 伪空值最长 + 2 直接返回） | 大多数值是 `"admin"`、`"sshd"`、整段 message，本来就不可能是 `-`/`NULL` |
+
+**实测（10 万行 / 12.4 MB，同一台机器、同一份数据）：**
+
+| 段 | 改前 | 改后 | 变化 |
+|---|---|---|---|
+| 只读 | 70 ms | 65 ms | 持平（噪声）|
+| 解码 | 3 ms | 3 ms | 持平 |
+| **解析** | **1802 ms** | **1291 ms** | **−28.4%** |
+| 聚合 | 31 ms | 28 ms | 持平 |
+| 规则正则 | 54 ms | 37 ms | 持平（噪声）|
+| **合计** | **1960 ms** | **1424 ms** | **−27.3%** |
+
+解析吞吐从 **55.5 万行/s → 77.5 万行/s（+40%）**。
+
+`cProfile` 复核（3 万行）：`build_fields` 累计 0.425s → **0.300s**；`validate_fields` 那 0.102s
+自身耗时整条消失；剩下的大头是 `parse_syslog`（每行两次正则）与 `Event` 构造 + `locator` 拼接。
+
+**再往上就是架构级改动了**（引擎先按规则筛行、只对可能有用的行做完整解析）——
+那需要 A 拍板 engine↔preprocess 的接口语义，见 4.30 末尾与留言。
+
+**新增 `tests/test_preprocess_hotpath.py`（23 条）**，专门守"改实现不许改语义"：
+小数位截断逐字节等价、`normalize_value` 对长字符串与边界长度的判定不变、
+`build_fields` 仍拒绝空 message / 未知键 / 非法 action / 非数字整数、
+`validate_fields()` 对**外来**字典的每一条检查都还在。
+
+**端到端复验（两轮）**：第 1 轮告警 11 条（high 8 / medium 2 / low 1 / info 0）+ 未判定 2，
+第 2 轮告警 0、抑制 11 —— 与优化前完全一致。
+
+**本轮结果：1013 passed + 1 xfailed（916 个定义、无重名）。**
+
+---
+
+### 4.34 快照清单 v3：目录条目，关掉"目录权限无法回放"这个口子（11-14 收尾）
+
+4.29 记过这个局限：快照只存文件，于是"`/etc` 被改成 777"真机报得出、回放报不出。
+C 在 18:10 的留言里给了结论 —— **她侧文档零引用、报告正文那处文案已改成"v2 及以后"**，
+所以这条可以动。现在做完了。
+
+**v3 加的是什么**：清单条目多一个 `kind` 字段（`file` / `dir`）。目录条目
+不存字节（`stored_name` / `sha256` 为空、`size=0`），但 **`mode` / `mtime` / `inode` 是真采的** ——
+这正是它存在的意义。`create_snapshot` 现在会把"被请求的目录"记一条（不级联记父目录：
+审计对象就是配置里写的那些根，把祖先都记上只会撑大清单）。
+
+**Reader 侧四处适配，每处都是"别把目录当文件"**：
+
+| 位置 | 行为 |
+|---|---|
+| `stat()` | 目录条目返回**真实 mode**（v2 时代这一步抛错 → checker 只能标"判不了"）|
+| `read_bytes()` | 目录条目抛 `SnapshotFileMissing`，**不返回空字节**（返回空会被当"空文件"继续解析，又是一次"看起来成功"）|
+| `glob()` / `expand_sources()` | 只返回文件条目（目录漏进去 → `cron_scan` 会把目录读进去抛错）|
+| `verify()` | 跳过目录条目（没有字节，无从校验哈希）|
+
+**向后兼容**：读 v1/v2 清单一律照旧 —— 没有目录条目就退回"隐式目录 + mode=0 未知"，
+行为与加 v3 之前逐字节相同，老快照不会变坏，只是回答不了新问题。
+
+**新增 `tests/test_snapshot_v3_dirs.py`（6 条）**，最关键的一条是端到端的：
+手工造一份 `/etc` mode=0o777 的 v3 清单 → `PermScan` 回放时**报出"敏感路径权限过宽"**（high）。
+对照组两条：`/etc` 是 0o755 时不报（别为"能报"变成"都报"）；v2 清单仍退化成一条 INFO。
+
+> 平台说明：Windows 上 `FileReader` 报的目录 mode 恒为 0（合成值），所以"采集侧真记到非零 mode"
+> 只能在 Linux 验证。上面那条端到端用例用**手工构造清单**，与平台无关 ——
+> 测的是回放链（Reader + checker），那才是会出问题的地方。
+
+**顺带按 C 的三条指正改了文档**：
+① 已知局限第 1 条补上"回放会多一条 INFO"的 C 侧后果；
+② 把 8.1.4.7 从"工具判不了"里拆出来单列 —— 它是**待修缺口**（基线范围 + `baseline_path` 未注入），
+写成"判不了"会把待修项说成范围外，验收时会被问住；
+③ M8 文档第一节写明**退出码 1 有两种含义**（跑挂了 / 发现了高危）。
+
+**本轮结果：1026 passed + 1 xfailed（929 个定义、无重名），六项验收全 PASS。**
+
+---
+
+### 4.35 C 的实测驳回了我"v3 已闭环"的说法（11-14 深夜）
+
+4.34 里我写"v3 起目录条目带真实 mode，回放能复核"。C 拿 `demo_site.py --snapshot` 的产物验了一遍：
+
+```
+version: 3                      ← 确实是 v3
+entries: 7 条，kind 全是 file    ← 一条目录条目都没有
+mode: 全是 0
+```
+
+**结论她是对的：这句话只在三个条件同时成立时才是真的。**
+
+| 条件 | 不满足时 | 根因 |
+|---|---|---|
+| 清单 v3 | 退回"无法判定" | — |
+| **POSIX 平台采集** | Windows 采的 mode 恒为 0 | `FileReader._platform_mode()` 在非 POSIX 返回 0（Windows 的 `st_mode` 是合成值，照抄会把每个文件说成全局可写）|
+| **配置里直接写那个目录** | 不产生目录条目 | `_record_dir` 只对"被请求的目录"生效 |
+
+顺带暴露了我自己实现里的两个真缺陷（都在 demo 产物里现形）：
+
+1. **`--snapshot` 按"枚举出来的文件"采集**，而配置里写的是目标路径 —— 所以连 `cron.d` 这种目录都没进清单。
+   改成按配置路径（`baseline_paths` + 日志候选）采集，产物立刻出现 `dir target/etc/cron.d`。
+2. **`./target/etc/passwd` 被误记成目录条目**：判定目录用的是"展开结果里有没有它"，
+   而 `./x` 与 `x` 是两个字符串。修法两步 —— 给 `FileReader` 加显式 `is_dir()`（不猜），
+   兜底判断改用 `normpath` 归一；同时把 `_norm()` 本身升级成 `normpath + 正斜杠`，
+   否则目录条目与文件条目前缀不一致，回放按 `target/etc/cron.d` 查不到 `./target/etc/cron.d`。
+
+**验收口径也要跟着改**：`m8-acceptance.md` 局限第 1 条从"已解决"改成"已解决，但有三条前提"，
+并把三条前提逐条写清。不改的话，现场老师拿我们自己那份 `--snapshot` 产物反问
+"这份是 v3，怎么还是报权限位不可信"，会很难答。
+
+**C 侧同时把报告文案补全了**：`UNDETERMINED_HINTS["mode"]` 现在明说"Windows 采集的快照一律不带
+POSIX 权限位，换清单版本也没用 —— 得在目标机上采集"，并加了两条守门用例
+（一条查文案、一条从采集侧坐实用 Windows 上 mode 恒为 0）。她的判断比我的文案准：
+这不是"清单版本问题"，是**采集平台问题**。
+
+**本轮结果：1028 passed + 1 xfailed（含 C 的两条新用例）。**
+
+---
+
 ## 五、需要其他成员确认的点
 
 | 编号 | 事项 | 找谁 | 我的建议 |
@@ -926,6 +1619,7 @@ else:
 | 3 | journald / EVTX 是否需要进 Reader 抽象 | A | 本期不进（v1 §三 已明确 Reader 只认本地文件系统），等 M6 评估 |
 | 4 | **`Reader` 协议没有 `read_bytes`**，而 FR-3.x 哈希校验必须按字节算 | A | 已写成可决策的一页提案：**`docs/proposals/contract-read-bytes.md`**（含改动 diff、影响面、两个选项与默认路径）。代码侧 `FileReader.read_bytes` 已实现，M3 不会因此停摆 |
 | 5 | `docs/contract.md` 文件名是 v1、正文标题仍写「接口契约 v0」，且 §八 写"版本号 +0.1" | A | 建议标题改 v1、变更粒度改为 +1（本轮是结构性新增，不是 0.1 级） |
+| 6 | `engine/runner.py:197` 把 `suppressed` 一律写成"冷静期拦截"，其中混着"本轮未判定"（权限位不可信） | A | 报告层已按 `suppressed_active()` 分拣成「抑制 11 + 未判定 2」，`run` 仍说"冷静期拦截 13"。**同一轮两个数**，建议引擎把这两类分开计数（引擎知道每条是被冷却还是本来就没结论），或至少把文案改成"未发出 N 条" |
 | 6 | ~~`tests/fixtures/README.md` 的"待补样本"清单~~ | A（维护人） | **材料已备齐、待维护人收口一句话**：`gbk_encoded` / `broken_utf8` 已补静态样本；`size_shrink` / `rotated` 用 `scripts/make_rotation_fixtures.py` 现场造（不做静态文件）。C 已确认此项归 A，B 不阻塞 |
 | 7 | 契约 §二 `fields` 那行仍写 `ip / user / port / path / status`，与字段字典不一致 | A | **改一行即可**：`ip` → `src_ip`，并补 `action` / `unit` / `message`；diff 与理由见 `docs/event-fields.md` 第五节。注意 `rules/builtin.yaml` 里的 `(?P<ip>)` **不用改**（那是 log_pattern 的正则命名组，不定义 Event.fields） |
 

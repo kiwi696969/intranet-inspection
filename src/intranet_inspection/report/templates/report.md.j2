@@ -1,0 +1,217 @@
+# 内网安全巡检报告
+
+| 项目 | 内容 |
+|---|---|
+| 受检主机 | {{ meta.host }} |
+| 运行平台 | {{ meta.platform }} |
+| 平台口径 | {{ meta.platform_note }} |
+| 生成时间 | {{ meta.generated_at }} |
+| 工具版本 | {{ meta.tool_version }} |
+| 运行模式 | {{ meta.mode }} |
+| 命中规则数 | {{ meta.rule_count }} |
+| 告警总数 | {{ meta.total }}（高 {{ meta.counts['高'] }} / 中 {{ meta.counts['中'] }} / 低 {{ meta.counts['低'] }} / 信息 {{ meta.counts['信息'] }}） |
+| 未判定项 | {{ meta.undetermined_total }}（不计入告警数，见 0.5 节） |
+
+## 0. 结论摘要
+
+- **告警**：高 {{ meta.counts['高'] }} 条、中 {{ meta.counts['中'] }} 条、低 {{ meta.counts['低'] }} 条、信息 {{ meta.counts['信息'] }} 条；另有 {{ meta.suppressed }} 条在冷静期内被抑制（详见第 4 节，**抑制不等于没发生**）。
+{% if meta.total == 0 and meta.suppressed %}
+- ⚠️ **本轮没有新增告警，但 {{ meta.suppressed }} 个问题仍在**（全部处于冷静期内，见第 4 节）。冷静期只负责"不重复通知"，不负责"修复"—— 把这一轮读成「已处理」是错的。
+{% endif %}{% if not meta.conclusion_complete %}
+- ⚠️ **本轮结论不完整**：{{ meta.undetermined_total }} 项没有取得结论（详见 0.5 节）{% if meta.unimplemented %}，其中 {{ meta.unimplemented | length }} 条规则没有 checker、本轮完全没跑{% endif %}。**不要把这一轮读成「系统安全」** —— 没查到和查了没问题，在数字上长得一样，在风险上完全相反。
+{% endif %}
+{% if matrix %}
+- **合规**：{{ matrix.standard }} {{ matrix.level }} 安全计算环境，{{ matrix.summary }}；本次判定「不符合」{{ matrix.noncompliant | length }} 个控制点。
+{% endif %}
+- **数据源**：{{ coverage.read_count }}/{{ coverage.total }} 个日志源读到。
+{% if meta.delivery_errors %}
+- ⚠️ **通知投递失败**：{{ meta.delivery_errors | join('；') }}。
+  报告照常生成，但**告警没有送出去** —— 别把"没收到通知"当成"这一轮没问题"。
+{% endif %}
+{% if coverage.has_gap %}
+> ⚠️ **本轮有日志源未读到**（{{ coverage.gaps | map(attribute='name') | join('、') }}）。
+> 未读到 ≠ 没有问题：本节以下所有"未发现"的结论，都只对**读到的那部分**成立。
+{% endif %}
+
+## 0.5 未能判定 / 需人工确认（{{ undetermined.total }} 项，不计入告警数）
+
+以下条目**本轮没有结论**：既不是告警，也不代表通过。把它们算进"巡检了 N 项"会让报告显得比实际干净，所以单列一区、不占告警额度。
+
+{% if undetermined.has_any %}
+| 类型 | 对象 | 原因 | 处置建议 | 计入口径 |
+|---|---|---|---|---|
+{% for item in undetermined.rows -%}
+| {{ item.kind_label }} | `{{ item.object }}` | {{ item.reason }} | {{ item.hint }} | {{ item.counted_label }} |
+{% endfor %}
+{% else %}
+本轮所有检查项都给出了结论，没有「无法判定」条目。
+{% endif %}
+
+口径：`日志源未读到` 中 `unreadable`（文件在、读不到）**已作为中危告警报出一次**（按轮聚合为一条），在本表标"已计入"；`missing` 逐条 info。`检查项未判定` 与 `断点未跑完`、`规则未实现` 都是**没查成**，一律不计入告警数。
+
+{% if resume.has_any %}
+## 0.6 断点续检（FR-9.3）
+
+{% for line in resume.lines -%}
+- {{ line }}
+{% endfor %}
+{% if resume.has_pending %}
+> ⚠️ 有 {{ resume.pending | length }} 条规则本轮**未跑完**，其结论不完整。它们已并入 **0.5 区**的「断点未跑完」单列，**不计入告警数、也不算进"未发现问题"**；下一轮会自动从断点继续。
+{% endif %}
+
+{% endif %}
+## 1. 数据源覆盖情况
+
+契约 §5.4 要求：**读不到的日志，和读到但没有发现问题的日志，必须一眼可分。**
+
+```
+{{ coverage.text }}
+```
+
+| 日志源 | 状态 | 路径 | 行数 | 说明 |
+|---|---|---|---|---|
+{% for item in coverage.sources -%}
+| {{ item.name }} | {{ item.status }} | {{ item.path }} | {{ item.lines }} | {{ item.status_note }}{% if item.reason %}；{{ item.reason }}{% endif %} |
+{% endfor %}
+
+状态口径：`ok` 读到 / `missing` 不存在 / `skipped` optional 缺失（正常）/ `unreadable` 无权限（**与 missing 严格区分**：一个是没装，一个是读不了）。
+
+{% if rules.total %}
+### 1.2 检查项覆盖
+
+本轮启用 **{{ rules.total }}** 条规则，其中 **{{ rules.with_hits }}** 条有结论。日志源那一层有覆盖表，检查项这一层同样要有 —— 因为 **0 条有三种来源**：跑了没命中、依赖的日志源没读到、`file_integrity` 没拿到基线。三者在告警区里长得一模一样。
+
+| 规则 | 判断 | 结论数 | 依赖数据源 | 说明 |
+|---|---|---|---|---|
+{% for r in rules.rows -%}
+| `{{ r.rule_id }}` | {{ r.verdict }} | {{ r.count }} | {{ r.source }} | {{ r.note }} |
+{% endfor %}
+{% if rules.unresolved %}
+> ⚠️ 其中 **{{ rules.unresolved | length }} 条没有取得结论**（{{ rules.unresolved | map(attribute='rule_id') | join('、') }}）。它们的 0 条**不能读成「没有风险」** —— 与 0.5 区是同一件事，只是发生在检查项层面。
+{% endif %}
+{% endif %}
+
+## 2. 告警明细
+
+{% for section in sections %}
+### 2.{{ loop.index }} {{ section.label }}（{{ section.count }} 条）
+
+{% if section.count == 0 %}
+本轮无「{{ section.label }}」级告警。**这不等于该系统不存在该类问题**，只代表本轮巡检范围内未发现。
+{% endif %}
+{% for alert in section.alerts %}
+#### {{ alert.rule_id }} · {{ alert.title }}
+
+| 项 | 内容 |
+|---|---|
+| 对象 | `{{ alert.subject }}` |
+| 等级 | {{ alert.severity_label }}（`{{ alert.severity }}`） |
+| 定级依据 | `{{ alert.severity_reason_text }}` |
+| 等保条款 | {{ alert.compliance_text }} |
+| 指纹 | `{{ alert.fingerprint }}` |
+| 出现次数 | {{ alert.occurrences }}（首次 {{ alert.first_seen }}，最近 {{ alert.last_seen }}） |
+
+{% if alert.detail %}**说明**：{{ alert.detail }}
+
+{% endif %}
+**证据链**
+
+{{ alert.evidence_md }}
+{% if alert.raw_lines %}
+- 原始行（{{ alert.raw_lines_label }}）：
+
+```
+{{ alert.raw_text }}
+```
+{% endif %}
+
+{% endfor %}
+{% endfor %}
+{% if unmapped %}
+### 2.5 未映射条款的发现（安全增强项）
+
+以下发现没有对应的等保控制点（工具自身覆盖度类结论），不计入合规矩阵，但**必须出现在报告里**——否则"覆盖 4/10"会被误读成"只发现了 4 类问题"。
+
+| 规则 | 对象 | 等级 | 说明 |
+|---|---|---|---|
+{% for alert in unmapped -%}
+| {{ alert.rule_id }} | `{{ alert.subject }}` | {{ alert.severity_label }} | {{ alert.title }} |
+{% endfor %}
+
+{% endif %}
+{% if matrix %}
+## 3. 等保合规矩阵
+
+{{ matrix.standard }} {{ matrix.level }} · 安全计算环境 8.1.4 · {{ matrix.summary }}
+
+| 控制点 | 标题 | 覆盖规则 | 本次命中 | 判定 |
+|---|---|---|---|---|
+{% for row in matrix.rows -%}
+| {{ row.clause }} | {{ row.title }} | {{ row.rules }} | {{ row.hits }} | {{ row.verdict }} |
+{% endfor %}
+
+判定口径：`high` 级命中 → **不符合**；`medium` 级命中 → **部分符合**；`low` / `info` 不计入判定。
+
+> 覆盖数与"是否符合"是两件事。**未覆盖 ≠ 不合格**：那 6 个控制点本工具这一期拿不到证据（需要防病毒状态、可信根、运维流程记录等），主动划范围并写明原因，比硬挂条款凑数可信。
+
+### 3.1 本期未覆盖的控制点
+
+> 这一节回答两个不同的问题：**为什么现在做不到**（原因），**要做什么才能覆盖**（下一步）。
+> 只写原因等于承认缺项，加上下一步才是"有计划地划范围"。
+
+| 控制点 | 标题 | 原因（为什么现在做不到） | 下一步（要覆盖需要什么） |
+|---|---|---|---|
+{% for row in matrix.uncovered -%}
+| {{ row.clause }} | {{ row.title }} | {{ row.reason or '本期无对应规则' }} | {{ row.need or '—' }} |
+{% endfor %}
+
+{% endif %}
+{% if extra.get('compliance_problems') %}
+### 3.2 映射与规则不自洽（本轮照常出报告）
+
+> 这一节存在就说明**配置有问题**，而这份报告里的等保结论要打折看。之所以不挡住报告：
+> 报告本身是排查材料 —— 配置错了，更需要看到这一轮的结论。
+
+{% for item in extra.get('compliance_problems') -%}
+- {{ item }}
+{% endfor %}
+
+{% endif %}
+## 4. 被抑制的告警
+
+{{ meta.suppressed }} 条。抑制的原因是"同一问题在冷静期内重复出现"，**不是没有发生**。
+
+{% if suppressed %}
+| 规则 | 问题 | 对象 | 等级 | 原因 | 累计次数 |
+|---|---|---|---|---|---|
+{% for alert in suppressed -%}
+| {{ alert.rule_id }} | {{ alert.title | replace('|', '\\|') }} | `{{ alert.subject }}` | {{ alert.severity_label }} | {{ alert.suppressed_reason or '—' }} | {{ alert.occurrences_label }} |
+{% endfor %}
+{# 必须带「问题」列：同一条规则的多个子检查常共用同一个对象（例如 ``uid_zero_account``
+   对 ``backdoor`` 既报「UID 0」又报「空口令」），只印对象会显示成两行完全相同的记录，
+   看起来像重复计数的 bug，实际是两件不同的事。 #}
+{# 「≥2」只出现在 ``engine_cooldown`` 的行上：那类条目是引擎判的，报告层不重跑状态机，
+   所以只知道"至少第二次"，不知道准确次数。其余原因（C 侧冷静期）次数是准的。 #}
+
+
+{% else %}
+本轮无被抑制的告警。
+{% endif %}
+
+## 5. 附录：如何复现本报告的每一条结论
+
+1. **日志类告警**：按该条"复现命令"执行，例如 `grep -nE 'Failed password.*from 10.0.0.5' /var/log/auth.log`；
+   `位置` 里的 `文件:行号` 就是该行在原文中的确切位置，可直接 `sed -n '1221p' /var/log/auth.log` 对照。
+2. **哈希类告警**：`sha256sum <文件>` 应与"哈希差异"右侧一致，左侧是基线值（基线文件本身即可作为证据）。
+3. **配置类告警**：`配置项` 形如 `sshd_config:PermitRootLogin`，`grep -n '^PermitRootLogin' /etc/ssh/sshd_config` 对照现值。
+4. **数据源缺失**：`ls -l <候选路径>` 确认文件确实不存在，而不是被权限挡住（权限问题会标成 `unreadable`）。
+
+## 6. 口径与局限（答辩会被问到的四点）
+
+1. **四级告警**：`high / medium / low / info`，与接口契约的 `Severity` 枚举一致。级别默认由规则声明，运行期只做"升降一级"的调整，且调整理由逐条写在"定级依据"里。**例外是文件 / 配置类的 6 个检查项**（`suid_unexpected`、`world_writable_sensitive`、`uid_zero_account`、`sshd_weak_config`、`cron_suspicious`、`file_integrity`）：它们的等级由检查项自身判定（SUID 高、SGID 低一档、基线外新增为中，降级依据同样写在"定级依据"里），规则里的 `level` 字面对它们**不生效** —— 现场把某条改成 low 而结论没变，是这 6 项而不是配置没生效。
+2. **抑制留痕**：冷静期、白名单、维护窗口命中的告警一律入库并在第 4 节列出，不静默丢弃。
+3. **只读**：本工具除状态库与报告目录外，不写、不改、不删被巡检系统的任何内容；所有结论都可按第 5 节回到原文核对。
+4. **平台依赖**：本报告在 `{{ meta.platform }}` 上生成。{{ meta.platform_note }} 同一份代码在 Linux 目标机上才能给出权限位与 SUID 的真实结论 —— 换平台结论会变，这一点必须和报告一起看。
+
+---
+*本报告由巡检工具的告警流水线与 Jinja2 模板生成，数据来源与复现命令见上文；模板改动不影响结论，结论改动必然出现在证据链里。*

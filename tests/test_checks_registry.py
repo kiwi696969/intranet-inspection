@@ -313,3 +313,35 @@ def test_every_enabled_rule_points_at_a_callable_checker():
         cls = registry.get(rule["checker"])
         instance = cls()  # 不带 params 也要能构造，默认值必须自洽
         assert callable(instance.run)
+
+
+def test_compliance_yaml_covers_every_rule():
+    """`rules/compliance.yaml` 必须覆盖全部规则、且条款标题齐全 —— **可执行闸门**。
+
+    这条是 2026-11-13 那次事故的产物：主干里那份 `compliance.yaml` 从 M2 起一直是
+    2311 B / 9 条映射 / `clauses` 只到 8.1.4.4 的旧副本，随 B 的包一次次被带回去，
+    把 C 的 10046 B / 12 条 / 10 条款盖掉。症状只在 `check_compliance.py` 报缺时才可见，
+    而那个工具当时没进 CI。
+
+    归属：`builtin.yaml` 归 B、`compliance.yaml` 归 C（同目录、不同归属）。B 打包时
+    **带 C 的正确版本**，而不是排除 —— 排除会让包跑不起来（CLI 与合规自检都要读它）。
+    """
+    import yaml
+
+    compliance_file = REPO_ROOT / "rules" / "compliance.yaml"
+    assert compliance_file.is_file(), "缺少 rules/compliance.yaml，包不完整"
+
+    data = yaml.safe_load(compliance_file.read_text(encoding="utf-8"))
+    clauses = data.get("clauses") or {}
+    mapping = data.get("mapping") or {}
+
+    rule_ids = {r["id"] for r in _rules()}
+    missing = sorted(rule_ids - set(mapping))
+    assert missing == [], f"这些规则没有等保映射（报告会落到「未映射」区）：{missing}"
+
+    expected_clauses = {f"8.1.4.{i}" for i in range(1, 11)}
+    missing_clauses = sorted(expected_clauses - set(clauses))
+    assert missing_clauses == [], f"条款标题缺这些（矩阵里会显示 ? ）：{missing_clauses}"
+
+    for cid, meta in clauses.items():
+        assert (meta or {}).get("title"), f"条款 {cid} 缺 title"

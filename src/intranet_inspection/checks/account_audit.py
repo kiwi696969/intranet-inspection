@@ -28,7 +28,7 @@ from typing import Sequence
 
 from ..models import Evidence, Finding, Severity
 from ..registry import register
-from ._common import READ_ERRORS
+from ._common import READ_ERRORS, resolve_levels
 
 def _fwd(path: str) -> str:
     """证据链里的路径统一正斜杠（配置可能是 Windows 写法）。"""
@@ -69,6 +69,9 @@ class PasswdAuditParams:
     passwd_path: str = "/etc/passwd"
     shadow_path: str = "/etc/shadow"
     allow: Sequence[str] = field(default_factory=lambda: ["root"])
+    #: 规则级等级（引擎注入）。只覆盖主等级（UID 0 / 空口令），
+    #: 「系统账号可登录」这条由主等级降一档推导。
+    level: str | None = None
     check_empty_password: bool = True
     check_nonlogin_shell: bool = True
     #: 小于该 UID 视为系统账号（Debian/Ubuntu 与 RHEL 的 UID_MIN 都是 1000）
@@ -116,7 +119,16 @@ def parse_shadow_empty(text: str) -> list[tuple[str, int]]:
     ``!`` / ``*`` 是锁定标记，不是空口令 —— 把它们当空口令会把整台机器的
     系统账号全报一遍。
     """
-    out: list[tuple[str, int]] = []
+    return [(name, lineno) for name, _, lineno in parse_shadow_empty_with_line(text)]
+
+
+def parse_shadow_empty_with_line(text: str) -> list[tuple[str, str, int]]:
+    """同 :func:`parse_shadow_empty`，但把原始行一起带出来。
+
+    空口令这条证据**必须能看出查的是 shadow、不是 passwd** —— 两个文件的前两段
+    长得一样（``name:pwd``），只给 ``名字 + 行号`` 时，报告里无法自证来源。
+    """
+    out: list[tuple[str, str, int]] = []
     for lineno, raw in enumerate(text.splitlines(), start=1):
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -126,7 +138,7 @@ def parse_shadow_empty(text: str) -> list[tuple[str, int]]:
             continue
         name, pwd = parts[0], parts[1]
         if pwd == "":
-            out.append((name, lineno))
+            out.append((name, line, lineno))
     return out
 
 
@@ -143,6 +155,8 @@ class PasswdAudit:
         self.malformed_lines = 0
         #: 因权限/缺失而没能执行的子检查，供报告层注明口径
         self.skipped_checks: list[str] = []
+        #: 当前子检查读取的文件的非空行数，用于 `raw_lines_total`
+        self.total_lines: int | None = None
 
     @property
     def rule_id(self) -> str:
@@ -152,9 +166,13 @@ class PasswdAudit:
 
     def run(self, ctx) -> list[Finding]:
         p = self.params
+        self._main_level, self._secondary_level = resolve_levels(
+            p.level, main=Severity.HIGH, secondary=Severity.MEDIUM
+        )
         findings: list[Finding] = []
         self.malformed_lines = 0
         self.skipped_checks = []
+        self.total_lines = None
 
         if not ctx.reader.exists(p.passwd_path):
             self.skipped_checks.append(f"{p.passwd_path} 不存在")
@@ -165,6 +183,7 @@ class PasswdAudit:
             self.skipped_checks.append(f"{p.passwd_path} 不可读")
             return findings
 
+        self.total_lines = sum(1 for line in text.splitlines() if line.strip())
         entries, malformed = parse_passwd(text)
         self.malformed_lines = malformed
         allow = {name.strip() for name in p.allow}
@@ -204,27 +223,31 @@ class PasswdAudit:
         except READ_ERRORS:
             self.skipped_checks.append(f"{p.shadow_path} 不可读（需 root），空口令检查未执行")
             return self._note(f"{self.shadow} 不可读（需 root），空口令检查未执行", subject=self.shadow)
+        self.total_lines = sum(1 for line in text.splitlines() if line.strip())
         return [
             Finding(
                 rule_id=self.rule_id,
-                level=Severity.HIGH,
+                level=self._main_level,
                 title=f"账号无口令：{name}",
                 subject=name,
                 evidence=Evidence(
+                    raw_lines=[raw],
                     locations=[f"{self.shadow}:{lineno}"],
                     config_ref=f"{self.shadow} 第 {lineno} 行口令字段为空",
                     reproduce=f"awk -F: '$2==\"\"' {self.shadow}",
+                    raw_lines_total=self.total_lines,
+                    raw_lines_shown=1,
                 ),
                 detail="该账号口令字段为空，可无密码登录；若不是刻意的维护账号，应立即锁定。",
             )
-            for name, lineno in parse_shadow_empty(text)
+            for name, raw, lineno in parse_shadow_empty_with_line(text)
         ]
 
     def _uid_zero(self, entry: PasswdEntry) -> Finding:
         p = self.params
         return Finding(
             rule_id=self.rule_id,
-            level=Severity.HIGH,
+            level=self._main_level,
             title=f"发现非授权 UID 0 账号：{entry.name}",
             subject=entry.name,
             evidence=Evidence(
@@ -232,6 +255,8 @@ class PasswdAudit:
                 locations=[f"{self.passwd}:{entry.lineno}"],
                 config_ref=f"uid=0, allow={sorted(p.allow)}",
                 reproduce=f"awk -F: '$3==0 {{print}}' {self.passwd}",
+                raw_lines_total=self.total_lines,
+                raw_lines_shown=1,
             ),
             detail=(
                 f"账号 {entry.name} 的 UID 为 0（等同 root），但不在允许名单内。"
@@ -242,7 +267,7 @@ class PasswdAudit:
     def _empty_password(self, name: str, path: str, lineno: int, kind: str) -> Finding:
         return Finding(
             rule_id=self.rule_id,
-            level=Severity.HIGH,
+            level=self._main_level,
             title=f"账号无口令：{name}",
             subject=name,
             evidence=Evidence(
@@ -257,7 +282,7 @@ class PasswdAudit:
         p = self.params
         return Finding(
             rule_id=self.rule_id,
-            level=Severity.MEDIUM,
+            level=self._secondary_level,
             title=f"系统账号可登录：{entry.name}（shell={entry.shell}）",
             subject=entry.name,
             evidence=Evidence(
@@ -265,6 +290,8 @@ class PasswdAudit:
                 locations=[f"{self.passwd}:{entry.lineno}"],
                 config_ref=f"uid={entry.uid} shell={entry.shell}",
                 reproduce=f"getent passwd {entry.name}",
+                raw_lines_total=self.total_lines,
+                raw_lines_shown=1,
             ),
             detail=(
                 f"UID {entry.uid} 属系统账号区间，但 shell 为 {entry.shell}（可交互）。"
@@ -296,4 +323,11 @@ class PasswdAudit:
         )
 
 
-__all__ = ["PasswdAudit", "PasswdAuditParams", "parse_passwd", "parse_shadow_empty", "PasswdEntry"]
+__all__ = [
+    "PasswdAudit",
+    "PasswdAuditParams",
+    "parse_passwd",
+    "parse_shadow_empty",
+    "parse_shadow_empty_with_line",
+    "PasswdEntry",
+]

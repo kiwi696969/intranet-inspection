@@ -77,16 +77,22 @@ def test_create_snapshot_records_real_mode(tmp_path):
         assert entry.mode != 0
 
 
-def test_manifest_version_is_two(tmp_path):
+def test_manifest_version_is_three(tmp_path):
+    """v3 = v2 的 ``mode`` + **目录条目**。
+
+    目录条目是为了一件事：让"``/etc`` 被改成 777"这类问题在回放里也能被判定。
+    v2 之前清单只存文件，目录权限位从来没被采集过。
+    """
     target = tmp_path / "src" / "a.txt"
     target.parent.mkdir(parents=True)
     target.write_text("x\n", encoding="utf-8")
     manifest = create_snapshot(FileReader(root=tmp_path / "src"), ["a.txt"], tmp_path / "snap")
-    assert manifest.version == 2
+    assert manifest.version == 3
 
     raw = json.loads((tmp_path / "snap" / "manifest.json").read_text(encoding="utf-8"))
-    assert raw["version"] == 2
+    assert raw["version"] == 3
     assert "mode" in raw["entries"]["a.txt"]
+    assert raw["entries"]["a.txt"]["kind"] == "file"
 
 
 def test_snapshot_roundtrip_preserves_mode(tmp_path):
@@ -142,12 +148,22 @@ def test_perm_scan_on_non_posix_platform_yields_info_not_high(tmp_path):
 
 
 def test_suid_detected_from_replay(tmp_path):
+    """SUID 文件要在回放里被认出来，同时**目录本身**会进「无法判定」。
+
+    为什么会有第二条（INFO）：快照清单只存文件，**目录的权限位从来没被采集过**。
+    回放时 ``iter_entries`` 仍会把根目录当成审计对象（``/usr/bin`` 的 mode 本身有意义），
+    于是它必然落入"无法判定"。这不是噪声，是这套格式的真实局限，写在这里比藏起来好：
+    真机上能判、回放里判不了 —— 想消除就得把目录条目录进清单（v3 清单的事）。
+    """
     reader = _write_manifest(tmp_path / "snap", [("/usr/bin/.evil", "bin", {"mode": SUID})])
     findings = SuidScan(SuidScanParams(roots=["/usr/bin"])).run(Context(reader=reader, dry_run=True))
 
-    assert len(findings) == 1
-    assert findings[0].subject == "/usr/bin/.evil"
-    assert findings[0].evidence.locations == ["/usr/bin/.evil"]
+    suid = next(f for f in findings if f.level.value == "high")
+    assert suid.subject == "/usr/bin/.evil"
+    assert suid.evidence.locations == ["/usr/bin/.evil"]
+
+    unknown = [f for f in findings if f.level.value == "info"]
+    assert len(unknown) == 1 and "无法判定权限位" in unknown[0].title
 
 
 def test_perm_violation_detected_from_replay(tmp_path):

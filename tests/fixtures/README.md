@@ -130,15 +130,6 @@ def test_read_auth_log():
 
 ## 待补样本
 
-**清单已清零（A 维护，11-12 核对）**。早先挂在这里的四项，逐项是这样落地的：
+以下场景还没造样本，需要时再加：
 
-| 场景 | 状态 | 落地方式 |
-|---|---|---|
-| `gbk_encoded.log` / `broken_utf8.log` | ✅ 已补 | 静态样本进 git，见 `test_reader_encoding.py` |
-| `auth.log.size_shrink`（读取中截断） | ✅ 已知做法 | **不做静态文件**，`scripts/make_rotation_fixtures.py` 现场造时序 |
-| `auth.log.rotated`（两次巡检间轮转） | ✅ 已知做法 | 同上 |
-| `huge_10w.log`（10 万行） | ✅ 已知做法 | `scripts/make_huge_log.py` 生成到 `_generated/`，不进 git |
-
-后三项刻意不提交静态文件：它们要测的是「**读取过程中状态变了**」这种时序，静态文件表达不了；提交进去只会让 clone 变慢，还会让人误以为"读一个变短的文件就等于检测到截断"。
-
-再要加新场景时直接往这张表里加一行，并写清「静态样本 / 脚本现场造」二选一 —— **别只在代码里造数据却不在表里留名字**，下一个人排查时会重复造一遍。
+- `huge_10w.log` —— 10 万行（性能测试，不要提交到 git，用 `scripts/make_huge_log.py` 生成）

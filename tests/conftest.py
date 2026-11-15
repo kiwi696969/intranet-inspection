@@ -143,7 +143,6 @@ def make_rule(
     params: dict | None = None,
     compliance: tuple[str, ...] = (),
     enabled: bool = True,
-    level_declared: bool = False,
 ):
     """造一条规则定义。引擎测试不读 YAML：只验证引擎行为，不验证配置解析。"""
     from intranet_inspection.config.rules import RuleDef
@@ -156,7 +155,6 @@ def make_rule(
         params=dict(params or {}),
         enabled=enabled,
         compliance=compliance,
-        level_declared=level_declared,
     )
 
 
