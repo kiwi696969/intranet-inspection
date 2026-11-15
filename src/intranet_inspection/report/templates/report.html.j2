@@ -39,6 +39,8 @@
     <tr><td>运行平台</td><td>{{ meta.platform }}<br><span class="muted">{{ meta.platform_note }}</span></td></tr>
     <tr><td>生成时间</td><td>{{ meta.generated_at }}</td></tr>
     <tr><td>工具版本</td><td>{{ meta.tool_version }}（{{ meta.mode }}）</td></tr>
+    {% if extra.get('snapshot_replay') %}<tr><td>报告来源</td><td><strong>快照回放</strong><br><span class="muted">{{ extra.get('snapshot_replay') }}</span></td></tr>
+    {% endif %}
     <tr><td>告警统计</td><td>
       <span class="tag high">高 {{ meta.counts['高'] }}</span>
       <span class="tag medium">中 {{ meta.counts['中'] }}</span>

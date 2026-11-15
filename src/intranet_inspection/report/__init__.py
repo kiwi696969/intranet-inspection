@@ -15,6 +15,7 @@ from .generator import (
     coverage_view,
     prune_reports,
     render_html,
+    render_json,
     render_markdown,
     write_reports,
 )
@@ -28,6 +29,7 @@ __all__ = [
     "coverage_view",
     "prune_reports",
     "render_html",
+    "render_json",
     "render_markdown",
     "write_reports",
 ]

@@ -262,3 +262,63 @@ def test_raw_lines_counts_do_not_change_fingerprint() -> None:
     assert AlertPipeline().run([a], now=NOW).alerts[0].fingerprint == (
         AlertPipeline().run([b], now=NOW).alerts[0].fingerprint
     )
+
+
+# ---------------------------------------------------------------- JSON 报告（FR-10.2）
+def test_write_reports_also_writes_json(tmp_path: Path, bundle, cmap) -> None:  # noqa: ANN001
+    """FR-10.2 要 HTML / JSON / Markdown 三种；缺一种就是 P0 没做完。
+
+    这组用例在补 JSON 之前**一条都过不了** —— 早期只有 md + html，
+    而"报告支持三种格式"写在需求表里，没人去核对。
+    """
+    paths = write_reports(bundle, tmp_path, matrix=build_matrix(cmap), cmap=cmap, stem="r")
+    assert set(paths) == {"markdown", "html", "json"}
+    assert paths["json"].is_file()
+
+
+def test_json_report_is_machine_readable(tmp_path: Path, bundle, cmap) -> None:  # noqa: ANN001
+    """JSON 的消费方是脚本：字段稳定、证据完整、能反序列化回来。"""
+    import json
+
+    paths = write_reports(bundle, tmp_path, matrix=build_matrix(cmap), cmap=cmap, stem="r")
+    data = json.loads(paths["json"].read_text(encoding="utf-8"))
+
+    assert set(data) == {"meta", "extra", "compliance", "report"}
+    assert data["meta"]["host"]
+    assert data["compliance"]["total"] == 10
+    report = data["report"]
+    assert report["total"] == bundle.total
+    # 证据链要完整：报告最核心的价值就是"这条结论凭什么"
+    first = (report["alerts"] or report["undetermined_alerts"] or report["suppressed"])[0]
+    assert first["evidence"]["locations"]
+    assert first["evidence"]["reproduce"]
+    assert first["fingerprint"]
+
+
+def test_json_report_carries_the_replay_marker(tmp_path: Path, bundle, cmap) -> None:  # noqa: ANN001
+    """``extra`` 要原样进 JSON：机器也得知道"这份是快照回放"。"""
+    import json
+
+    paths = write_reports(
+        bundle,
+        tmp_path,
+        matrix=build_matrix(cmap),
+        cmap=cmap,
+        stem="r",
+        extra={"snapshot_replay": "快照回放 run_id=x"},
+    )
+    data = json.loads(paths["json"].read_text(encoding="utf-8"))
+    assert data["extra"]["snapshot_replay"].startswith("快照回放")
+
+
+def test_json_report_has_no_derived_totals(tmp_path: Path, bundle, cmap) -> None:  # noqa: ANN001
+    """不加"高危 N 条"这类汇总 —— 与明细打架时没人知道该信谁。
+
+    ``report.counts`` 是 ``AlertBundle`` 自己的按级计数，属明细侧；
+    这里禁的是"再补一层 meta.high_count"那种冗余字段。
+    """
+    import json
+
+    paths = write_reports(bundle, tmp_path, matrix=build_matrix(cmap), cmap=cmap, stem="r")
+    meta = json.loads(paths["json"].read_text(encoding="utf-8"))["meta"]
+    assert not any(key.endswith("_count") for key in meta)

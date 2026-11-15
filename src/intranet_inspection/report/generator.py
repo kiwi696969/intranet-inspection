@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -408,7 +409,7 @@ def render_html(context: Mapping[str, Any]) -> str:
 #: 保留策略**只碰这一类**：报告目录常被运维顺手放别的东西（手写复盘、导出的 csv），
 #: 按 `*.md` 通配去删会连别人的文件一起清掉。
 REPORT_STEM_RE = re.compile(r"^report-\d{8}-\d{6}$")
-REPORT_SUFFIXES: tuple[str, ...] = (".md", ".html")
+REPORT_SUFFIXES: tuple[str, ...] = (".md", ".html", ".json")
 
 
 def prune_reports(out_dir: str | Path, keep: int) -> list[Path]:
@@ -455,6 +456,41 @@ def prune_reports(out_dir: str | Path, keep: int) -> list[Path]:
     return removed
 
 
+def render_json(bundle: AlertBundle, context: Mapping[str, Any]) -> str:
+    """JSON 报告（FR-10.2 要求 HTML / JSON / Markdown 三种）。
+
+    为什么不用模板：JSON 的消费方是脚本（SIEM 入库、跨轮次比对、等保归档），
+    字段名和结构本身就是接口。塞进 Jinja2 模板会让"版式"和"数据契约"混在一起，
+    改一次排版就可能悄悄改了字段。
+
+    为什么要 ``bundle`` 而不像另外两个渲染器那样只吃 ``context``：``context`` 里放的是
+    **给人看的视图**（分级标签、`已覆盖` 之类的中文判定），机器要用的是模型本身
+    （``Alert.to_dict()`` 里的 evidence / fingerprint / 时间戳）。从视图反推模型
+    等于把一份数据翻译两遍，翻错了没人知道。
+
+    结构只有三层：``meta``（哪一轮、什么配置）、``compliance``（合规矩阵）、
+    ``report``（逐条告警，含完整证据）。**不加派生汇总**（如"高危 3 条"）：
+    消费方自己 ``len()`` 更可靠 —— 汇总数与明细打架时，没人知道该信谁。
+    """
+    meta: Mapping[str, Any] = context.get("meta") or {}
+    payload = {
+        "meta": {
+            "tool_version": meta.get("tool_version", ""),
+            "host": meta.get("host", ""),
+            "generated_at": bundle.generated_at.isoformat(),
+            "platform": meta.get("platform", ""),
+            "dry_run": bundle.dry_run,
+            "mode": meta.get("mode", ""),
+        },
+        # 生成方附注（快照回放标记、映射不自洽的问题清单）—— 机器也要能读到，
+        # 否则"这份报告是回放出来的"只有人眼知道
+        "extra": dict(context.get("extra") or {}),
+        "compliance": context.get("matrix"),
+        "report": bundle.to_dict(),
+    }
+    return json.dumps(payload, ensure_ascii=False, indent=2, default=str)
+
+
 def write_reports(
     bundle: AlertBundle,
     out_dir: str | Path,
@@ -467,7 +503,7 @@ def write_reports(
     extra: Mapping[str, Any] | None = None,
     keep: int = 0,
 ) -> dict[str, Path]:
-    """写 ``report.md`` / ``report.html``，返回路径表。文件名带时间戳便于归档。
+    """写 ``report.md`` / ``report.html`` / ``report.json``，返回路径表。文件名带时间戳便于归档。
 
     ``keep > 0`` 时写完顺手清理更早的报告（见 :func:`prune_reports`）。
     """
@@ -489,9 +525,11 @@ def write_reports(
     paths = {
         "markdown": out_dir / f"{stem}.md",
         "html": out_dir / f"{stem}.html",
+        "json": out_dir / f"{stem}.json",
     }
     paths["markdown"].write_text(render_markdown(context), encoding="utf-8")
     paths["html"].write_text(render_html(context), encoding="utf-8")
+    paths["json"].write_text(render_json(bundle, context), encoding="utf-8")
     # 清理放在写完之后：先落盘再删旧的，中途崩了至少这一轮的结论是完整的
     prune_reports(out_dir, keep)
     return paths

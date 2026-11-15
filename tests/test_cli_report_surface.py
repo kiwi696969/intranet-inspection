@@ -187,11 +187,27 @@ def test_report_renders_compliance_problems(tmp_path: Path, monkeypatch: pytest.
 
 
 def test_cli_command_registered_and_succeeds(tmp_path: Path) -> None:
-    """命令真的挂在 app 上，且能跑通、退出码 0。"""
+    """命令真的挂在 app 上，且能跑通、退出码 0（``--fresh`` 现场跑一轮）。"""
     config = make_config(tmp_path)
-    result = CliRunner().invoke(app, ["report", "-c", str(config), "--no-fail-on-high"])
+    result = CliRunner().invoke(
+        app, ["report", "-c", str(config), "--fresh", "--no-fail-on-high"]
+    )
     assert result.exit_code == 0, result.output
     assert "报告已生成" in result.output
+
+
+def test_cli_without_snapshot_tells_you_to_run_first(tmp_path: Path) -> None:
+    """没有快照时**不许默默现场跑一轮**。
+
+    默认路径是"回放已发生的一轮"。若没记录就顺手跑一轮，用户会以为自己在看历史，
+    实际看的是刚刚现造的一份 —— 时间、条数、冷静期判定全不是他以为的那一份。
+    正确做法是退 2 并告诉他两条路怎么走。
+    """
+    config = make_config(tmp_path)
+    result = CliRunner().invoke(app, ["report", "-c", str(config)])
+    assert result.exit_code == 2
+    assert "还没有巡检快照" in result.output
+    assert "--fresh" in result.output
 
 
 def test_cli_bad_config_exits_2(tmp_path: Path) -> None:

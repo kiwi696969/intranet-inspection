@@ -8,6 +8,8 @@
 | 生成时间 | {{ meta.generated_at }} |
 | 工具版本 | {{ meta.tool_version }} |
 | 运行模式 | {{ meta.mode }} |
+{% if extra.get('snapshot_replay') %}| 报告来源 | **快照回放** —— {{ extra.get('snapshot_replay') }} |
+{% endif %}
 | 命中规则数 | {{ meta.rule_count }} |
 | 告警总数 | {{ meta.total }}（高 {{ meta.counts['高'] }} / 中 {{ meta.counts['中'] }} / 低 {{ meta.counts['低'] }} / 信息 {{ meta.counts['信息'] }}） |
 | 未判定项 | {{ meta.undetermined_total }}（不计入告警数，见 0.5 节） |

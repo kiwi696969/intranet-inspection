@@ -394,6 +394,8 @@ def state_show(
         with StateStore(db_path) as store:
             stats = store.stats()
             history = store.recent_runs(runs)
+            # 哪些轮次能回放：只有写了快照的才行（旧版本跑出来的那些没有）
+            replayable = {row["run_id"] for row in store.snapshot_runs(runs)}
     except EngineError as exc:
         console.print(f"状态库无法打开：{exc}", style="red")
         raise typer.Exit(code=1) from None
@@ -402,6 +404,10 @@ def state_show(
     console.print(f"  去重记忆 {stats['fingerprints']} 条指纹")
     console.print(f"  增量缓存 {stats['sources']} 个日志源")
     console.print(f"  巡检记录 {stats['runs']} 轮")
+    console.print(
+        f"  巡检快照 {stats['snapshots']} 份"
+        "（报告回放用：inspect report --run <run_id>，重跑用 --fresh）"
+    )
     unfinished = int(stats.get("unfinished_hash_sessions") or 0)
     if unfinished:
         # 有未完成断点意味着"上次哈希校验被打断过"，不是错误，但要看一眼
@@ -413,15 +419,16 @@ def state_show(
     if history:
         console.print()
         table = Table(title=f"最近 {len(history)} 轮", header_style="bold")
-        for column in ("开始时间", "模式", "发现", "冷静期拦截", "失败"):
+        for column in ("开始时间", "模式", "发现", "冷静期拦截", "失败", "可回放"):
             table.add_column(column)
         for row in history:
             table.add_row(
-                row["started_at"][:19],
+                str(row["started_at"])[:19].replace("T", " "),
                 row["mode"],
                 str(row["findings"]),
                 str(row["suppressed"]),
                 str(row["failed"]),
+                "✓" if row["run_id"] in replayable else "—",
             )
         console.print(table)
 
@@ -515,9 +522,14 @@ def state_progress(
 def state_prune(
     config: Optional[str] = typer.Option(None, "--config", "-c", help=_CONFIG_HELP),
     keep_days: int = typer.Option(7, "--days", help="保留最近几天已完成的会话记录"),
+    snapshots: int = typer.Option(
+        0,
+        "--snapshots",
+        help="只保留最近 N 份巡检快照（0 = 不动；日常由 cache.snapshot_keep 自动裁）",
+    ),
     dry_run: bool = typer.Option(False, "--dry-run", help="只统计会删掉多少，不真删"),
 ) -> None:
-    """清理过期的**已完成**哈希会话（状态库瘦身）。
+    """清理过期的**已完成**哈希会话与旧快照（状态库瘦身）。
 
     未完成的断点永不自动删 —— 那正是下次要接着算的东西。这条命令只动
     "已完成且超过保留期"的会话记录，删掉后不会影响任何正在续检的任务。
@@ -525,11 +537,18 @@ def state_prune(
     定时任务里建议先 ``--dry-run`` 跑一周，确认数字合理再开真删：
     ``--days`` 配小了的后果是"上次什么时候检过"这类历史被抹掉，
     而这恰好是等保检查要看的东西。
+
+    快照的日常裁剪由 ``cache.snapshot_keep`` 在每轮结束时自动完成（默认 50），
+    ``--snapshots`` 只为"临时腾空间"准备：**删掉的快照不能再回放**，
+    对应报告只能重跑一轮重新生成。
     """
     from .engine.checkpoint import prune_sessions
 
     if keep_days < 0:
         console.print("--days 不能为负（0 表示只保留本次运行产生的记录）", style="red")
+        raise typer.Exit(code=1)
+    if snapshots < 0:
+        console.print("--snapshots 不能为负（0 表示不清理快照）", style="red")
         raise typer.Exit(code=1)
 
     loaded, error = check_config(config)
@@ -541,6 +560,15 @@ def state_prune(
         with StateStore(loaded.app.cache.db_path) as store:
             total = len(store.hash_sessions())
             removed = prune_sessions(store, keep_days=keep_days, dry_run=dry_run)
+            snapshot_total = store.snapshot_count()
+            if snapshots <= 0:
+                snapshot_removed = 0
+            elif dry_run:
+                # 预览要算得准：真删路径下 prune_snapshots 会返回删除条数，
+                # 这里不能为了预览真删一遍
+                snapshot_removed = max(0, snapshot_total - snapshots)
+            else:
+                snapshot_removed = store.prune_snapshots(snapshots)
     except EngineError as exc:
         console.print(f"状态库无法打开：{exc}", style="red")
         raise typer.Exit(code=1) from None
@@ -550,10 +578,19 @@ def state_prune(
             f"预览：{total} 个会话里，{removed} 个已完成且超过 {keep_days} 天；"
             "去掉 --dry-run 才会真删"
         )
-    elif removed:
+        if snapshots > 0:
+            console.print(f"预览：{snapshot_total} 份快照里会删掉 {snapshot_removed} 份")
+        return
+    if removed:
         console.print(f"已清理 {removed} 个过期会话（保留最近 {keep_days} 天），共 {total} 个")
     else:
         console.print(f"没有超过 {keep_days} 天的已完成会话，无需清理")
+    if snapshots <= 0:
+        return
+    if snapshot_removed:
+        console.print(f"已清理 {snapshot_removed} 份旧快照（保留最近 {snapshots} 份）")
+    else:
+        console.print(f"快照只有 {snapshot_total} 份，无需清理")
 
 
 @state_app.command("reset")
