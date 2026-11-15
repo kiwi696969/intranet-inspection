@@ -121,6 +121,15 @@ def run(
         "--fail-on-high/--no-fail-on-high",
         help="存在高危时退出码为 1，便于脚本判定（FR-10.4）",
     ),
+    only: Optional[list[str]] = typer.Option(
+        None, "--only", help="只跑这些规则（按 ID，可重复）—— FR-1.3 的临时开关"
+    ),
+    skip: Optional[list[str]] = typer.Option(
+        None, "--skip", help="跳过这些规则（按 ID，可重复）—— 现场排查时最常用"
+    ),
+    timing: bool = typer.Option(
+        True, "--timing/--no-timing", help="输出每条规则的耗时分布（FR-1.7）"
+    ),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="不打印配置摘要，只输出结论"),
 ) -> None:
     """执行一次巡检：探测数据源 → 并发检查 → 冷静期去重 → 输出结论。
@@ -133,11 +142,30 @@ def run(
     cli_overrides = _parse_sets(set_)
     if dry_run is not None:
         cli_overrides["tool.dry_run"] = dry_run
+
+    # FR-1.3：按 ID 启用/禁用。走的是与配置文件同一套开关（rules.enabled / disabled），
+    # 不另造一条生效路径 —— 两条路径迟早不一致，而"命令行关了但配置里还开着"最难查。
+    only_ids = list(dict.fromkeys(only or []))
+    skip_ids = list(dict.fromkeys(skip or []))
+    if only_ids and skip_ids:
+        raise typer.BadParameter("--only 与 --skip 不能同时用：一个说「只跑谁」，一个说「别跑谁」")
+    if only_ids:
+        cli_overrides["rules.enabled"] = only_ids
+    if skip_ids:
+        cli_overrides["rules.disabled"] = skip_ids
+
     try:
         loaded = load_config(config, cli_overrides=cli_overrides)
     except ConfigError as exc:
         console.print(exc.to_text(), style="red")
         raise typer.Exit(code=1) from None
+
+    if unknown := [rid for rid in (*only_ids, *skip_ids) if loaded.rules.get(rid) is None]:
+        # 写错一个 ID 就静默少跑一条规则，是这套工具最难自证的一类错误
+        known = ", ".join(sorted(loaded.rules.rules))
+        console.print(f"规则 ID 不存在：{', '.join(unknown)}", style="red")
+        console.print(f"可用规则：{known}", style="dim")
+        raise typer.Exit(code=2) from None
 
     if not quiet:
         _print_summary(loaded)
@@ -156,6 +184,15 @@ def run(
     if result.findings:
         console.print()
         _print_findings(result.findings)
+
+    # FR-1.7：耗时放最后。它是排障信息，不该比结论先出现 ——
+    # 但也不能只在 -v 下才有："为什么这轮跑了 3 分钟"是现场第一句话。
+    if timing:
+        timing_lines = result.timing_lines()
+        if timing_lines:
+            console.print()
+            for line in timing_lines:
+                console.print(line, markup=False, highlight=False, soft_wrap=True)
 
     raise typer.Exit(code=result.exit_code if fail_on_high else 0)
 

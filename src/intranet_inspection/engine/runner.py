@@ -152,7 +152,47 @@ class RunResult:
             "coverage": [c.format_line() for c in self.coverage],
             "reused_sources": [n for n, reused in self.reused_sources.items() if reused],
             "checkpoints": list(self.checkpoints),
+            #: FR-1.7：每类检查项的耗时。**复用上轮的规则耗时是 0**，所以状态一起给 ——
+            #: 只看 ms 会把"根本没跑"读成"最快"。
+            "timing": [
+                {"rule_id": t.rule_id, "status": t.status, "duration_ms": round(t.duration_ms, 1)}
+                for t in self.ranked_tasks()
+            ],
         }
+
+    def ranked_tasks(self) -> list[task_mod.TaskResult]:
+        """按耗时降序。``tasks`` 本身保持执行顺序（报告里要按配置顺序读）。"""
+        return sorted(self.tasks, key=lambda t: t.duration_ms, reverse=True)
+
+    def timing_lines(self, limit: int = 8) -> list[str]:
+        """FR-1.7：每类检查项的耗时统计。
+
+        两个刻意的处理：
+
+        1. **复用上轮的规则不计入合计、也不算 0ms。** 它们的 ``duration_ms`` 是 0，
+           直接排序会沉到最底，看起来像"最快的一条"；而它其实是"没跑"。
+        2. **只列前 ``limit`` 条，但一定报总数与剩余合计。** 否则读完这 8 行
+           会以为"就这些"，而真正吃时间的往往是排在后面的那几条。
+        """
+        if not self.tasks:
+            return []
+        reused = [t for t in self.tasks if t.status == task_mod.STATUS_REUSED]
+        measured = [t for t in self.tasks if t.status != task_mod.STATUS_REUSED]
+        total_ms = sum(t.duration_ms for t in measured)
+        head = f"耗时（{len(self.tasks)} 条规则，合计 {total_ms / 1000:.2f}s"
+        if reused:
+            head += f"，复用 {len(reused)} 条不计时"
+        out = [head + "）："]
+
+        ranked = sorted(measured, key=lambda t: t.duration_ms, reverse=True)
+        for task in ranked[:limit]:
+            out.append(f"  - {task.rule_id}  {task.duration_ms:.0f}ms（{task.status}）")
+        rest = ranked[limit:]
+        if rest:
+            out.append(
+                f"  - 其余 {len(rest)} 条合计 {sum(t.duration_ms for t in rest):.0f}ms"
+            )
+        return out
 
     def resume_lines(self) -> list[str]:
         """断点续检的可读结论（FR-9.3）。

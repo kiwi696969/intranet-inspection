@@ -383,3 +383,98 @@ def test_level_is_accepted_by_log_rules(tmp_path, make_reader, auth_log_text):
     result = engine.run()
     assert not any("不会生效" in item for item in result.warnings)
     assert {f.level for f in result.findings if f.rule_id == "ssh_root_login"} == {Severity.LOW}
+
+
+# ---------------------------------------------------------------- FR-1.7 耗时统计
+def _timing_result(rows):
+    """用给定的 (rule_id, status, ms) 造一个 RunResult，专测耗时视图。"""
+    from datetime import datetime, timezone
+
+    from intranet_inspection.engine import RunResult
+
+    now = datetime(2026, 11, 15, 10, 0, tzinfo=timezone.utc)
+    tasks = [
+        task_mod.TaskResult(rule_id=rid, checker_id=rid, status=status, duration_ms=ms)
+        for rid, status, ms in rows
+    ]
+    return RunResult(run_id="r-timing", started_at=now, finished_at=now, mode="full", tasks=tasks)
+
+
+def test_timing_lines_puts_slowest_first():
+    """先看最慢的那条 —— 它才是"这轮为什么慢"的答案。"""
+    result = _timing_result([("fast", task_mod.STATUS_OK, 10), ("slow", task_mod.STATUS_OK, 90)])
+    lines = result.timing_lines()
+    assert lines[0].startswith("耗时（2 条规则")
+    assert "0.10s" in lines[0]
+    assert "slow" in lines[1]
+    assert "fast" in lines[2]
+
+
+def test_timing_lines_excludes_reused_from_total():
+    """复用上轮的规则耗时是 0，按耗时排会沉底，看起来像"最快"，其实根本没跑。"""
+    result = _timing_result(
+        [("ran", task_mod.STATUS_OK, 50), ("cached", task_mod.STATUS_REUSED, 0)]
+    )
+    lines = result.timing_lines()
+    assert "复用 1 条不计时" in lines[0]
+    assert "0.05s" in lines[0]  # 合计只算真正跑过的
+    assert not any("cached" in line for line in lines)
+
+
+def test_timing_lines_reports_remaining_count():
+    """只列前 8 条时必须给出剩余条数与合计，否则会以为"就这些"。"""
+    rows = [(f"r{i}", task_mod.STATUS_OK, 100 - i) for i in range(10)]
+    lines = _timing_result(rows).timing_lines(limit=8)
+    assert any("其余 2 条合计" in line for line in lines)
+
+
+def test_timing_lines_empty_when_no_tasks():
+    assert _timing_result([]).timing_lines() == []
+
+
+def test_summary_carries_timing_with_status():
+    """报告层要按状态判断该不该把这条耗时当"真的跑了"来读。"""
+    result = _timing_result(
+        [("a", task_mod.STATUS_OK, 5), ("b", task_mod.STATUS_ERROR, 50)]
+    )
+    timing = result.summary()["timing"]
+    assert [row["rule_id"] for row in timing] == ["b", "a"]
+    assert timing[0]["status"] == task_mod.STATUS_ERROR
+
+
+def test_rules_really_run_in_parallel(tmp_path, make_reader):
+    """FR-1.4：并发不是"建了个线程池"，而是三条规则真的同时在跑。
+
+    判定用 Barrier(3) 而不是比耗时：三个探针必须互相等到齐才能继续。
+    串行执行时第三个永远到不了，前两个等超时后抛 BrokenBarrierError → 任务失败。
+    这比"墙钟时间 < 串行时间之和"稳得多 —— 后者在慢机器上会假红，在快机器上会假绿。
+    """
+    import threading
+
+    barrier = threading.Barrier(3, timeout=5.0)
+
+    def _probe(name):
+        class Probe:
+            id = name
+            requires: list[str] = []
+
+            def run(self, ctx):
+                barrier.wait()  # 只有三条同时在跑，这一行才能通过
+                return []
+
+        return Probe
+
+    probes = {f"barrier_{i}": _probe(f"barrier_{i}") for i in range(3)}
+    rules = [make_rule(rid, rid, level="info") for rid in probes]
+    engine, _, _ = _engine(
+        tmp_path,
+        make_reader,
+        files={},
+        rules=rules,
+        resolver=probes.get,
+        engine={"max_workers": 3},
+    )
+    result = engine.run()
+
+    assert [t.status for t in result.tasks] == [task_mod.STATUS_OK] * 3
+    assert result.failed_tasks == []
