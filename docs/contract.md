@@ -1,4 +1,4 @@
-# 接口契约 v1.4
+# 接口契约 v1.5
 
 
 > 冻结日期：第 1 周（2026-11-10）
@@ -12,6 +12,11 @@
 >   指纹算法版本固化为常量 `models.FINGERPRINT_ALGO_VERSION` / `FINGERPRINT_SCHEME`，
 >   并进 `RunResult.summary()` 与 `state show`（消费方据此判断要不要清旧指纹）。
 >   不影响任何现有键的语义，B / C 的配置与代码无需改动 —— 所以是 `+0.1` 而不是 `v2`。
+> - **v1.5** 向后兼容增补：新增 §5.9 `cache.snapshot_keep` 与 §5.10 **巡检结果快照**
+>   （状态库表 `run_snapshot` + `engine/snapshot.py`）；`inspect report` 的默认语义
+>   从「现场跑一轮再出报告」改为「回放最近一轮快照」，现场跑改成 `--fresh`。
+>   配置键只加不改，旧配置文件可直接用；`report` 的语义变化是有意的（见 §5.10.3），
+>   依赖旧行为的脚本需加 `--fresh`。
 
 > 维护人：A（架构与核心引擎）
 
@@ -131,6 +136,13 @@ fingerprint = sha256(rule_id | host | subject | evidence.stable_token())[:16]
 | `config_ref` | 配置类发现专用：`"sshd_config:PermitRootLogin"` |
 
 ### Snapshot —— 巡检快照
+
+**两个不同的东西，名字必须分清**（v1.5 补第二项）：
+
+- **输入快照**（下表，`models.Snapshot`）：把"喂给引擎的原始材料"归档，用于事后重建实验条件（FR-8，B 负责）
+- **结果快照**（§5.10，`engine/snapshot.py`）：把"引擎算出来的结论"归档，用于事后出报告（M5，A 负责）
+
+两者都叫"快照"，但一个存**输入**、一个存**输出**，谁也不替代谁。下面这张表说的是输入快照。
 
 | 字段 | 说明 |
 |---|---|
@@ -359,6 +371,91 @@ daemon:
 
 ---
 
+### 5.9 `cache.snapshot_keep`（v1.5 新增，可选）
+
+```yaml
+cache:
+  db_path: ../var/inspect.db
+  snapshot_keep: 50     # 保留最近几轮的巡检结果快照；0 = 不清理
+```
+
+每轮结束自动裁到最近 N 份（默认 50 ≈ 守护模式 5 分钟一轮跑 4 小时）。
+**0 表示不清理**，不是"全删"——这类"0 有特殊含义"的键必须在注释里写明，
+否则下一个人会按直觉实现成删除全部。
+
+裁掉的是"事后出报告"的能力，不是巡检本身。真要长期归档，用 `inspect report`
+把报告落盘，而不是指望状态库当档案库。
+
+---
+
+### 5.10 巡检结果快照（v1.5 新增）
+
+**为什么要有**：报告必须写"当时发生了什么"。引擎算完一轮，`RunResult` 只活在内存里
+（`findings` 的证据行从未落库），报告想读它就只能**再跑一轮** —— 而重跑会拿到新的
+`run_id`、新的时间戳，冷静期还会把大部分告警压下去，报告最终写成「0 条告警」。
+那不是记录，那是又发生了一件事。所以每轮结束写一份结果快照，报告从快照回放。
+
+#### 5.10.1 落库形态
+
+表 `run_snapshot`（状态库 schema v4）：
+
+| 列 | 说明 |
+|---|---|
+| `run_id` | 主键，与 `run.run_id` 同值 |
+| `created_at` | 本轮结束时间，仅用于展示与排序 |
+| `config_digest` | 配置指纹，便于一眼看出"这几轮之间配置改过" |
+| `payload_json` | 快照正文（见 5.10.2） |
+
+**排序用 `created_at DESC, rowid DESC`，两道都要**。`run_id` 的字典序近似时间序但不可依赖；
+而只按时间排会踩一个真坑：`datetime.now()` 在 Windows 上只有约 15 ms 粒度，连跑两轮落在
+同一 tick 是常态（实测约 1/3 概率完全同刻），破了平手就等于"最近一轮"随机取一份。
+`rowid` 递增，等价于"谁最后写入"，这才是"最近"的定义。
+
+#### 5.10.2 快照正文（`snapshot_schema = 1`）
+
+```json
+{
+  "snapshot_schema": 1,
+  "fingerprint_algo": 3,
+  "run": {"run_id": "...", "started_at": "...", "finished_at": "...",
+          "mode": "incremental", "dry_run": true, "config_digest": "..."},
+  "tasks":       [{"rule_id": "...", "checker_id": "...", "status": "ok",
+                   "duration_ms": 12.5, "message": "", "source": "auth",
+                   "findings": [ {…Finding.to_dict()…} ]}],
+  "findings":    [ {…Finding.to_dict()…} ],
+  "suppressed":  [ {…Finding.to_dict()…} ],
+  "coverage":    [{"name": "auth", "path": "/var/log/auth.log",
+                   "status": "ok", "lines": 4412, "reason": ""}],
+  "warnings":    ["..."],
+  "reused_sources": {"auth": false},
+  "checkpoints": [{"rule_id": "...", "status": "completed", "total": 100, "done": 100}]
+}
+```
+
+三条契约级要求：
+
+1. **只存事实，不存派生值。** `counts` / `exit_code` / `duration_ms` / `fingerprint`
+   全部由上面这些重算 —— 存了就有两处可能不一致，而"不一致时该信谁"没有答案。
+2. **`tasks[].status` 必须存。** `findings` 为空有三种含义：跑了没命中 / 超时放弃 /
+   依赖的日志源没读到。只存 findings 会把后两种读成"没问题"，而它们其实是"没查"。
+3. **消费方必须检查 `snapshot_schema` 与 `fingerprint_algo`。** 结构版本不认识就拒绝
+   （不猜着读）；指纹算法版本不一致可以继续，但必须在 `warnings` 里说出来。
+
+#### 5.10.3 `inspect report` 的语义（v1.5 变更）
+
+| 命令 | 行为 |
+|---|---|
+| `inspect report` | **回放最近一轮快照**：不重跑、不重新判定告警层冷静期、**不投递通道** |
+| `inspect report --run <run_id>` | 回放指定一轮（`inspect state show` 里标了"可回放"的） |
+| `inspect report --fresh` | 现场跑一轮再出报告；`--mode` / `--dry-run` 只对它有效 |
+
+状态库里没有任何快照时**退 2 并提示两条路**，不许"顺手现场跑一轮" ——
+用户以为在看历史，实际看到的是刚现造的一份。
+
+回放不投递是刻意的：那一轮已经发过了，再发就是重复打扰，而同一份报告看三次就发三封邮件。
+
+---
+
 ## 六、目录归属
 
 | 目录 | 归属 | 内容 |
@@ -366,6 +463,7 @@ daemon:
 | `src/intranet_inspection/models.py` `context.py` `registry.py` `cli.py` | A | 契约层，改动需评审 |
 | `src/intranet_inspection/config/` | A | 配置解析、schema 校验、热加载 |
 | `src/intranet_inspection/engine/` | A | 线程池调度、超时隔离、状态缓存 |
+| `src/intranet_inspection/engine/snapshot.py` | A | 巡检结果快照的序列化与回放（v1.5） |
 | `src/intranet_inspection/daemon.py` | A | 守护模式：周期调度、配置热加载（v1.4） |
 | `src/intranet_inspection/reader/` | B | FileReader / SnapshotReader |
 | `src/intranet_inspection/preprocess/` | B | 清洗、归一化、字段抽取 |
@@ -373,6 +471,7 @@ daemon:
 | `src/intranet_inspection/alert/` | C | 多通道输出、分级、去重 |
 | `src/intranet_inspection/compliance/` | C | 等保条款映射、合规矩阵 |
 | `src/intranet_inspection/report/` | C | Jinja2 模板、报告生成 |
+| `src/intranet_inspection/cli_report.py` | C 主，A 补回放路径 | `inspect report`；v1.5 由 A 拆出 `report_from_snapshot` 与共用尾部 `_render` |
 | `rules/builtin.yaml` | A 主，全员可加规则 | 检测规则定义 |
 | `rules/compliance.yaml` | **C 独占** | 等保映射与条款元数据 |
 | `tests/` | 全员 | 各人对自己模块写测试 |
