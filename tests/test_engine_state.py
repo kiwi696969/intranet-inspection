@@ -15,6 +15,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from intranet_inspection.engine.errors import EngineError
 from intranet_inspection.engine.state import (
     EMIT_ESCALATED,
     EMIT_EXPIRED,
@@ -299,3 +300,118 @@ def test_garbage_algo_value_counts_as_changed(tmp_path):
 
     with StateStore(db) as store:
         assert store.fingerprint_algo_changed is True
+
+
+# ---------------------------------------------------------------- 巡检快照（M5）
+def _payload(tag: str = "a") -> dict:
+    return {"snapshot_schema": 1, "run": {"run_id": tag}, "findings": []}
+
+
+def test_snapshot_roundtrip(store):
+    store.save_snapshot("run-1", _payload("a"), created_at=NOW, config_digest="d1")
+    assert store.load_snapshot("run-1") == _payload("a")
+    assert store.latest_snapshot() == _payload("a")
+    assert store.snapshot_count() == 1
+
+
+def test_unknown_snapshot_returns_none(store):
+    """没有这一轮 → ``None``（调用方据此给"先跑一轮"的提示），不是空 dict。"""
+    assert store.load_snapshot("nope") is None
+    assert store.latest_snapshot() is None
+
+
+def test_latest_snapshot_orders_by_time_not_by_run_id(store):
+    """按 ``created_at`` 取最新，不能按 ``run_id`` 的字典序。
+
+    字典序在手工构造的 run_id、跨时区写入、同一秒两轮时都会失序；
+    失序的后果是报告回放了**上一轮**却写着"最近一轮"。
+    """
+    store.save_snapshot("zzz-最早", _payload("old"), created_at=NOW)
+    store.save_snapshot("aaa-最新", _payload("new"), created_at=NOW + timedelta(minutes=5))
+    assert store.latest_snapshot() == _payload("new")
+
+    runs = store.snapshot_runs()
+    assert [row["run_id"] for row in runs] == ["aaa-最新", "zzz-最早"]
+    # 索引不带 payload：列表页不该把每份快照的几十 KB 都读出来
+    assert "payload_json" not in runs[0]
+    assert runs[0]["bytes"] > 0
+
+
+def test_corrupt_snapshot_is_reported_not_swallowed(store):
+    """快照坏了要报错，不能返回 ``None``。
+
+    ``None`` 的含义是"没有这一轮的记录"，处置是"重新跑一轮"；
+    而"记录坏了"的处置是"查库为什么坏"。两者混为一谈会让人一直重跑。
+    """
+    store.save_snapshot("run-1", _payload(), created_at=NOW)
+    store._conn.execute("UPDATE run_snapshot SET payload_json = '{不是 JSON' WHERE run_id = 'run-1'")
+    store._conn.commit()
+
+    with pytest.raises(EngineError, match="损坏"):
+        store.load_snapshot("run-1")
+    with pytest.raises(EngineError, match="损坏"):
+        store.latest_snapshot()
+
+
+def test_prune_snapshots_keeps_the_newest(store):
+    for index in range(5):
+        store.save_snapshot(
+            f"run-{index}", _payload(str(index)), created_at=NOW + timedelta(minutes=index)
+        )
+    removed = store.prune_snapshots(2)
+    assert removed == 3
+    assert [row["run_id"] for row in store.snapshot_runs()] == ["run-4", "run-3"]
+
+
+def test_prune_with_zero_means_keep_everything(store):
+    """``keep=0`` 是"不清理"而不是"全删" —— 这条反了就是静默删库。"""
+    store.save_snapshot("run-1", _payload(), created_at=NOW)
+    assert store.prune_snapshots(0) == 0
+    assert store.snapshot_count() == 1
+
+
+def test_save_snapshot_prunes_inline_when_asked(store):
+    """写的时候顺手裁到 ``keep``：守护模式跑一夜也不会把库撑爆。"""
+    for index in range(4):
+        store.save_snapshot(
+            f"run-{index}",
+            _payload(str(index)),
+            created_at=NOW + timedelta(minutes=index),
+            keep=2,
+        )
+    assert store.snapshot_count() == 2
+    assert store.latest_snapshot() == _payload("3")
+
+
+def test_snapshot_survives_reopen(tmp_path):
+    """快照是给"另一个进程"用的，必须落盘可见 —— 只活在连接里就白存了。"""
+    db = tmp_path / "state.db"
+    with StateStore(db) as store:
+        store.save_snapshot("run-1", _payload(), created_at=NOW, config_digest="d1")
+
+    with StateStore(db) as store:
+        assert store.latest_snapshot() == _payload()
+        assert store.stats()["snapshots"] == 1
+
+
+def test_reset_clears_snapshots(store):
+    store.save_snapshot("run-1", _payload(), created_at=NOW)
+    store.reset()
+    assert store.snapshot_count() == 0
+    assert store.latest_snapshot() is None
+
+
+def test_latest_snapshot_breaks_ties_by_write_order(store):
+    """同一时刻写入的两份要取**后写的那份**。
+
+    不是防御性写法：``datetime.now()`` 在 Windows 上只有约 15ms 粒度，连跑两轮
+    落在同一个 tick 里是常态。破了平手，"最近一轮"就是随机取一份 ——
+    报告会回放上一轮却写着"最近一轮"。
+    """
+    store.save_snapshot("run-a", _payload("a"), created_at=NOW)
+    store.save_snapshot("run-b", _payload("b"), created_at=NOW)
+    assert store.latest_snapshot() == _payload("b")
+
+    # 再写一份 id 字典序更小的，仍取它（顺序来自写入，不来自 id）
+    store.save_snapshot("aaa", _payload("c"), created_at=NOW)
+    assert store.latest_snapshot() == _payload("c")

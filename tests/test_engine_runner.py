@@ -462,3 +462,78 @@ def test_engine_warns_when_state_db_uses_another_fingerprint_algo(tmp_path, make
 
     assert any("另一版指纹算法" in w for w in engine.warnings)
 
+
+
+# ---------------------------------------------------------------- 快照落盘（M5）
+def test_every_run_writes_a_snapshot(engine):
+    """跑完一轮就要留下可回放的记录 —— 这是 ``inspect report`` 不重跑的前提。"""
+    result = engine.run()
+    payload = engine._external_state.latest_snapshot()
+
+    assert payload is not None
+    assert payload["run"]["run_id"] == result.run_id
+    # 明细而不只是汇总数：报告要写证据行
+    assert len(payload["findings"]) == len(result.findings)
+    assert payload["findings"][0]["evidence"]["locations"]
+
+
+def test_snapshot_matches_the_result_it_came_from(engine):
+    """回放出来的条数/任务状态与当时那一轮一致（含被冷静期压住的）。"""
+    from intranet_inspection.engine.snapshot import payload_to_result
+
+    result = engine.run()
+    replayed = payload_to_result(engine._external_state.latest_snapshot())
+
+    assert replayed.run_id == result.run_id
+    assert len(replayed.findings) == len(result.findings)
+    assert [t.status for t in replayed.tasks] == [t.status for t in result.tasks]
+    assert replayed.exit_code == result.exit_code
+    assert [c.format_line() for c in replayed.coverage] == [
+        c.format_line() for c in result.coverage
+    ]
+
+
+def test_second_round_keeps_both_snapshots_and_suppresses_by_cooldown(engine):
+    """第二轮起同一问题被冷静期压住，但快照把"压住了几条"也记下来。
+
+    这正是旧实现会写错的地方：只把 emitted 的 findings 落库，第二轮的快照就会
+    变成空的一份，报告写「0 条告警」——而问题一个没少。
+    """
+    engine.run()
+    second = engine.run()
+    state = engine._external_state
+
+    assert state.snapshot_count() == 2
+    payload = state.latest_snapshot()
+    assert len(payload["suppressed"]) == len(second.suppressed) > 0
+    assert payload["run"]["run_id"] == second.run_id
+
+
+def test_snapshot_write_failure_does_not_fail_the_run(engine, monkeypatch):
+    """快照写不进去只影响"事后能不能出报告"，不该让这一轮巡检作废。"""
+    state = engine._external_state
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("磁盘满了")
+
+    monkeypatch.setattr(state, "save_snapshot", boom)
+    result = engine.run()
+
+    assert result.findings, "巡检本身必须照常完成"
+    assert any("快照写入失败" in w for w in result.warnings)
+
+
+def test_snapshot_keep_prunes_old_rounds(tmp_path, make_reader, auth_log_text):
+    """``cache.snapshot_keep`` 真的生效：跑三轮只留两份，且留的是最近两份。"""
+    engine, _, _ = _engine(
+        tmp_path,
+        make_reader,
+        files={AUTH: auth_log_text},
+        cache={"db_path": str(tmp_path / "inspect.db"), "snapshot_keep": 2},
+    )
+    runs = [engine.run().run_id for _ in range(3)]
+    state = engine._external_state
+
+    assert state.snapshot_count() == 2
+    assert state.latest_snapshot()["run"]["run_id"] == runs[-1]
+    assert state.load_snapshot(runs[0]) is None

@@ -47,6 +47,7 @@ from . import task as task_mod
 from .checkpoint import HashCheckpoint, session_key
 from .coverage import READ_ERRORS, MISSING_RULE_ID, mark_unreadable, missing_finding, probe
 from .errors import EngineError
+from .snapshot import result_to_payload
 from .state import StateStore, finding_from_dict
 
 MODE_AUTO = "auto"
@@ -755,6 +756,22 @@ class InspectionEngine:
             )
         except Exception as exc:  # noqa: BLE001
             result.warnings.append(f"巡检记录写入失败：{exc}")
+
+        # M5 快照：整轮结论（含证据行）落库，``inspect report`` 才有东西可回放。
+        # 写失败**不能**让巡检失败 —— 拿不到快照只是"这一轮没法事后出报告"，
+        # 而中断巡检是"这一轮白跑了"。所以只记警告。
+        try:
+            state.save_snapshot(
+                result.run_id,
+                result_to_payload(result),
+                created_at=result.finished_at,
+                config_digest=result.config_digest,
+                keep=int(getattr(self.app.cache, "snapshot_keep", 0) or 0),
+            )
+        except Exception as exc:  # noqa: BLE001
+            result.warnings.append(
+                f"巡检快照写入失败（这一轮将无法用 inspect report 回放）：{exc}"
+            )
 
     # ---------------------------------------------------------------- 配置视图
     def _log_sources(self) -> list[LogSource]:

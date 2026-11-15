@@ -19,6 +19,10 @@
 并发安全（NFR-2.3）：WAL 模式 + ``busy_timeout``。引擎的写入集中在主线程收尾阶段，
 另外加一把进程内锁兜住多线程调用；单进程多线程场景下这样就够了，跨进程靠 WAL 的
 写锁与 ``busy_timeout`` 重试。
+
+还有一张 ``run_snapshot`` 表（M5）：存每轮**完整结论**（含证据行），供
+``inspect report`` 回放。它不参与去重，纯粹是"当时发生了什么"的记录 ——
+序列化与还原在 :mod:`engine.snapshot`，这里只管存取。
 """
 
 from __future__ import annotations
@@ -35,7 +39,7 @@ from typing import Any
 from ..models import FINGERPRINT_ALGO_VERSION, Evidence, Finding, Severity
 from .errors import EngineError
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 #: 冷静期判定结果。写进告警记录，事后能解释"为什么这条没发"
 EMIT_NEW = "new"
@@ -84,6 +88,18 @@ CREATE TABLE IF NOT EXISTS run (
     failed        INTEGER NOT NULL DEFAULT 0,
     summary_json  TEXT
 );
+
+-- M5 快照：一轮巡检的**完整结论**（含每条 Finding 的证据行）。
+-- ``run`` 表只存汇总数，报告要的是"当时到底报了什么"，靠汇总数写不出来。
+-- 没有这张表时 ``inspect report`` 只能现场重跑一轮 —— 那是另一件事，不是记录。
+CREATE TABLE IF NOT EXISTS run_snapshot (
+    run_id        TEXT PRIMARY KEY,
+    created_at    TEXT NOT NULL,
+    config_digest TEXT NOT NULL DEFAULT '',
+    payload_json  TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_run_snapshot_created ON run_snapshot(created_at);
 
 -- FR-9.3 断点续检：一次大范围哈希校验 = 一个 session，逐个文件记录进度。
 -- 会话键只覆盖 roots / 算法 / 目标主机：这三者决定"算的是哪些文件、用什么算"。
@@ -224,7 +240,8 @@ class StateStore:
 
         v1→v2 只是加表，``CREATE TABLE IF NOT EXISTS`` 本身就把活干完了；v2→v3
         给 ``hash_progress`` **加了一列**，建表语句对已存在的表不生效，必须显式
-        ``ALTER TABLE``。所以这里不能只靠"改版本号就够"。
+        ``ALTER TABLE``。所以这里不能只靠"改版本号就够"。v3→v4（``run_snapshot``）
+        是纯加表，不需要在这里补任何东西。
 
         失败不抛出：加列失败（例如库文件只读）时，进度查询会退回只比 size+mtime，
         断点续检仍然可用，只是少一层校验 —— 比让巡检整体起不来强。
@@ -480,6 +497,107 @@ class StateStore:
         with self._tx() as conn:
             return int(conn.execute("SELECT COUNT(*) FROM run").fetchone()[0])
 
+    # ---------------------------------------------------------------- 巡检快照
+    def save_snapshot(
+        self,
+        run_id: str,
+        payload: Mapping[str, Any],
+        *,
+        created_at: datetime | None = None,
+        config_digest: str = "",
+        keep: int = 0,
+    ) -> None:
+        """写入一轮的完整结论快照。``keep > 0`` 时顺手只留最近 ``keep`` 份。
+
+        为什么默认不清理（``keep=0``）：快照是"当时发生了什么"的唯一记录，
+        删掉就再也回放不出来。保留策略由配置显式给出，不在这里替人做主。
+
+        ``config_digest`` 单独列一栏而不是只埋在 JSON 里：``inspect state`` 列表
+        要能一眼看出"这几轮之间配置改过"，翻 JSON 看不出来。
+        """
+        stamp = _iso((created_at or _utcnow()).astimezone(timezone.utc))
+        text = json.dumps(payload, ensure_ascii=False, default=str)
+        with self._tx() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO run_snapshot"
+                "(run_id, created_at, config_digest, payload_json) VALUES(?,?,?,?)",
+                (run_id, stamp, config_digest, text),
+            )
+        if keep > 0:
+            self.prune_snapshots(keep)
+
+    def _decode_snapshot(self, row: sqlite3.Row) -> dict[str, Any]:
+        try:
+            payload = json.loads(row["payload_json"])
+        except (json.JSONDecodeError, TypeError) as exc:
+            # **不返回 None**：那会让调用方以为"没有记录"，而真相是"记录坏了"。
+            # 两者对应的处置完全不同（重新跑一轮 vs 查库为什么坏）。
+            raise EngineError(
+                f"快照 {row['run_id']} 已损坏（{exc}）：无法回放，请重新跑一轮"
+            ) from exc
+        if not isinstance(payload, dict):
+            raise EngineError(f"快照 {row['run_id']} 内容不是对象，无法回放")
+        return payload
+
+    def load_snapshot(self, run_id: str) -> dict[str, Any] | None:
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT * FROM run_snapshot WHERE run_id = ?", (run_id,)
+            ).fetchone()
+        return None if row is None else self._decode_snapshot(row)
+
+    def latest_snapshot(self) -> dict[str, Any] | None:
+        """最近一轮的快照。
+
+        排序是 ``created_at DESC, rowid DESC``，两层各有原因：
+
+        1. **按时间而不是按 ``run_id``**。``run_id`` 形如 ``20261115-193239-a1b2``，
+           字典序近似时间序但不值得依赖 —— 手工构造的 id、跨时区写入都会让它失序。
+        2. **必须用 ``rowid`` 兜同时刻**。这不是防御性写法：``datetime.now()`` 在
+           Windows 上只有约 15ms 粒度，两轮快照跑在同一个 tick 里是**常态**（实测
+           连跑两轮约 1/3 概率完全同刻）。破了平手就等于"最近一轮"随机取一份，
+           报告会回放上一轮却写着"最近一轮"。
+           ``rowid`` 天然递增，等价于"谁最后写入"，这正是"最近"的定义。
+        """
+        with self._tx() as conn:
+            row = conn.execute(
+                "SELECT * FROM run_snapshot"
+                " ORDER BY created_at DESC, rowid DESC LIMIT 1"
+            ).fetchone()
+        return None if row is None else self._decode_snapshot(row)
+
+    def snapshot_runs(self, limit: int = 10) -> list[dict[str, Any]]:
+        """快照索引（不含 payload）：给"都有哪几轮可以回放"用。"""
+        with self._tx() as conn:
+            rows = conn.execute(
+                "SELECT run_id, created_at, config_digest,"
+                " LENGTH(payload_json) AS bytes FROM run_snapshot"
+                " ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (max(1, limit),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def snapshot_count(self) -> int:
+        with self._tx() as conn:
+            return int(conn.execute("SELECT COUNT(*) FROM run_snapshot").fetchone()[0])
+
+    def prune_snapshots(self, keep: int) -> int:
+        """只留最近 ``keep`` 份，返回删除条数。``keep <= 0`` 时什么都不删。
+
+        保留顺序与 :meth:`latest_snapshot` 一致（时间 + rowid），否则"留下的 N 份"
+        和"报告会回放的那一份"会指向不同的集合。
+        """
+        if keep <= 0:
+            return 0
+        with self._tx() as conn:
+            cur = conn.execute(
+                "DELETE FROM run_snapshot WHERE rowid NOT IN ("
+                " SELECT rowid FROM run_snapshot"
+                " ORDER BY created_at DESC, rowid DESC LIMIT ?)",
+                (int(keep),),
+            )
+            return cur.rowcount
+
     # ---------------------------------------------------------------- 断点续检
     def hash_session_begin(
         self,
@@ -648,6 +766,7 @@ class StateStore:
             "fingerprints": self.seen_count(),
             "sources": self.source_count(),
             "runs": self.run_count(),
+            "snapshots": self.snapshot_count(),
             "hash_sessions": len(self.hash_sessions()),
             "unfinished_hash_sessions": len(self.hash_sessions(unfinished_only=True)),
         }
@@ -657,11 +776,15 @@ class StateStore:
 
         演示"去重把告警吞了"的场景要能一键复原，否则每次都得手工删库。
         注意：清空后下一轮会把所有现存问题当"新问题"重发一遍。
+
+        快照也一起清：它同样是"巡检记录"，而 ``reset`` 的语义是**回到没有历史**。
+        代价说清楚 —— 清完 ``inspect report`` 回放不出任何东西，得先跑一轮。
         """
         with self._tx() as conn:
             conn.execute("DELETE FROM finding_seen")
             conn.execute("DELETE FROM source_state")
             conn.execute("DELETE FROM run")
+            conn.execute("DELETE FROM run_snapshot")
             # 断点也属"记忆"：不清的话，reset 之后下一轮会接着旧进度续算，
             # 运维会以为"重置了却没重算"
             conn.execute("DELETE FROM hash_progress")

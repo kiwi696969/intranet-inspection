@@ -114,6 +114,12 @@ class DaemonConfig(_Section):
 class CacheConfig(_Section):
     #: SQLite 状态库路径。相对路径按**配置文件所在目录**解析。
     db_path: str = "var/inspect.db"
+    #: 保留最近几轮的巡检快照（M5）。**0 = 不清理**。
+    #:
+    #: 默认 50 是"守护模式按 5 分钟一轮 ≈ 4 小时"：足够覆盖一次值班的排查窗口，
+    #: 又不至于让库无限长（每份快照含证据行，量级 10–200 KB）。
+    #: 配 0 的人要么是在做长期归档，要么不知道自己在干什么 —— 两种都该显式声明。
+    snapshot_keep: int = Field(default=50, ge=0)
 
 
 class LogSourceConfig(_Section):
