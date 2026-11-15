@@ -165,15 +165,25 @@ class TestFinding:
             "reproduce",
             "hash_diff",
             "config_ref",
-            # 契约 v1.3：两个可选计数。**必须落库**，否则「显示 5/37 行」
-            # 会在一次增量巡检读回历史 Finding 后退化成「总数未统计」。
             "raw_lines_total",
             "raw_lines_shown",
         }
-        # 没填就是 None，不是 0 —— 0 是"一条都没命中"的断言
-        assert d["evidence"]["raw_lines_total"] is None
-        assert d["evidence"]["raw_lines_shown"] is None
         assert d["fingerprint"] == make_finding().fingerprint
+
+    def test_raw_line_counts_default_to_unknown(self):
+        """未统计时是 ``None``，不是 0 —— 0 等于断言"一条都没命中"。"""
+        ev = make_evidence()
+        assert ev.raw_lines_total is None
+        assert ev.raw_lines_shown is None
+        assert make_finding(evidence=ev).to_dict()["evidence"]["raw_lines_total"] is None
+
+    def test_raw_line_counts_do_not_enter_fingerprint(self):
+        """截断比例是证据属性，不是身份 —— 否则同一问题随命中数变化换指纹。"""
+        base = make_finding()
+        counted = make_finding(
+            evidence=make_evidence(raw_lines_total=37, raw_lines_shown=1)
+        )
+        assert base.fingerprint == counted.fingerprint
 
     def test_to_dict_is_json_serializable(self):
         import json

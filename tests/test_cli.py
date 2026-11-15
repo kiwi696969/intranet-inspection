@@ -6,6 +6,8 @@ CLI 是组员唯一会直接接触的入口，它挂了所有人都会停摆，
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from typer.testing import CliRunner
 
 from intranet_inspection.cli import app
@@ -20,7 +22,7 @@ def test_help_exits_zero():
 
 def test_help_lists_all_commands():
     r = runner.invoke(app, ["--help"])
-    for cmd in ["version", "checkers", "run", "report", "config", "state", "baseline"]:
+    for cmd in ["version", "checkers", "run", "daemon", "report", "config", "state", "baseline"]:
         assert cmd in r.stdout
 
 
@@ -42,17 +44,32 @@ def test_checkers_empty_is_ok():
     assert r.exit_code == 0
 
 
-def test_run_default_is_dry_run():
-    """影子模式必须是默认值 —— 首次运行不得往外发告警（NFR-3.4）。"""
-    r = runner.invoke(app, ["run"])
+def test_run_default_is_dry_run(config_factory):
+    """影子模式必须是默认值 —— 首次运行不得往外发告警（NFR-3.4）。
+
+    **必须给一份最小配置，不能不带 -c**：不带 -c 会去巡检本机真实日志，
+    ``exit_code == 0`` 就变成了"这台机器有没有高危"的断言 —— B 那边有 30 条
+    真实高危，同样的用例在他的机器上就是红的，而代码一点没错。
+    """
+    path = config_factory(MINIMAL)
+    r = runner.invoke(app, ["run", "-c", str(path)])
     assert r.exit_code == 0
     assert "dry_run=True" in r.stdout
 
 
-def test_run_no_dry_run():
-    r = runner.invoke(app, ["run", "--no-dry-run"])
+def test_run_no_dry_run(config_factory):
+    path = config_factory(MINIMAL)
+    r = runner.invoke(app, ["run", "-c", str(path), "--no-dry-run"])
     assert r.exit_code == 0
     assert "dry_run=False" in r.stdout
+
+
+def test_example_config_is_parseable():
+    """随包发布的示例配置不许烂掉：现场第一步就是 ``config validate -c`` 它。"""
+    path = Path(__file__).resolve().parents[1] / "config" / "example.yaml"
+    r = runner.invoke(app, ["config", "validate", "-c", str(path)])
+    assert r.exit_code == 0
+    assert "配置校验通过" in r.stdout
 
 
 def test_run_accepts_config_path(config_factory):
@@ -210,3 +227,102 @@ def test_state_help_lists_subcommands():
     r = runner.invoke(app, ["state", "--help"])
     assert r.exit_code == 0
     assert "show" in r.stdout and "reset" in r.stdout
+
+
+
+# ---------------------------------------------------------------- FR-1.3 按 ID 启停
+def _rules_config(config_factory):
+    """带真实规则文件的最小配置（12 条内置规则）。"""
+    rules = (Path(__file__).resolve().parents[1] / "rules" / "builtin.yaml").as_posix()
+    extra = "\n".join(["", "rules:", f'  files: ["{rules}"]', ""])
+    return config_factory(MINIMAL + extra)
+
+
+def test_run_only_limits_executed_rules(config_factory):
+    """``--only`` 必须真的少跑规则，而不是"跑了再过滤结论"。"""
+    path = _rules_config(config_factory)
+    r = runner.invoke(app, ["run", "-c", str(path), "--only", "ssh_brute_force"])
+    assert r.exit_code == 0
+    assert "启用 1 条" in r.stdout
+    assert "12 条规则" not in r.stdout.split("巡检完成")[0]
+
+
+def test_run_skip_disables_named_rule(config_factory):
+    path = _rules_config(config_factory)
+    r = runner.invoke(app, ["run", "-c", str(path), "--skip", "file_integrity"])
+    assert r.exit_code == 0
+    assert "启用 11 条" in r.stdout
+
+
+def test_run_unknown_rule_id_fails_loudly(config_factory):
+    """写错一个 ID 就静默少跑一条，是这套工具最难自证的一类错误 → 必须报错。"""
+    path = _rules_config(config_factory)
+    r = runner.invoke(app, ["run", "-c", str(path), "--only", "ssh_brute_froce"])
+    assert r.exit_code == 2
+    assert "规则 ID 不存在" in r.stdout
+    assert "ssh_brute_force" in r.stdout  # 顺带把可用 ID 列出来，省一次查文档
+
+
+def test_run_only_and_skip_are_mutually_exclusive(config_factory):
+    path = _rules_config(config_factory)
+    r = runner.invoke(app, ["run", "-c", str(path), "--only", "a", "--skip", "b"])
+    assert r.exit_code != 0
+
+
+# ---------------------------------------------------------------- FR-1.7 耗时输出
+def test_run_prints_timing_by_default(config_factory):
+    path = _rules_config(config_factory)
+    r = runner.invoke(app, ["run", "-c", str(path)])
+    assert r.exit_code == 0
+    assert "耗时（" in r.stdout
+
+
+def test_run_no_timing_hides_timing(config_factory):
+    path = _rules_config(config_factory)
+    r = runner.invoke(app, ["run", "-c", str(path), "--no-timing"])
+    assert r.exit_code == 0
+    assert "耗时（" not in r.stdout
+
+
+# ---------------------------------------------------------------- FR-1.2 守护模式
+def test_daemon_runs_requested_rounds(config_factory):
+    """``--max-rounds`` 是自检用的：先确认"能跑满两轮"，再上生产常驻。"""
+    # 周期给 0.05s：这条测的是"两轮都跑了"，不是定时精度（精度在 test_daemon.py 用假时钟测）
+    path = config_factory(MINIMAL + "\ndaemon:\n  interval: 0.05\n")
+    r = runner.invoke(app, ["daemon", "-c", str(path), "--max-rounds", "2", "-q"])
+    assert r.exit_code == 0
+    assert "第 1 轮完成" in r.stdout
+    assert "第 2 轮完成" in r.stdout
+    assert "守护结束" in r.stdout and "达到轮数上限" in r.stdout
+
+
+def test_daemon_interval_accepts_human_units(config_factory):
+    """30 分钟写成 30m，别让人心算 1800 写错一个数量级。"""
+    path = config_factory(MINIMAL)
+    r = runner.invoke(app, ["daemon", "-c", str(path), "--interval", "5m", "--max-rounds", "1"])
+    assert r.exit_code == 0
+    assert "守护周期：300s" in r.stdout
+
+
+def test_daemon_rejects_zero_or_bad_interval(config_factory):
+    path = config_factory(MINIMAL)
+    for bad in ("0", "abc", "-5m"):
+        r = runner.invoke(app, ["daemon", "-c", str(path), "--interval", bad])
+        assert r.exit_code != 0, bad
+
+
+def test_daemon_rejects_negative_max_rounds(config_factory):
+    path = config_factory(MINIMAL)
+    r = runner.invoke(app, ["daemon", "-c", str(path), "--max-rounds", "-1"])
+    assert r.exit_code != 0
+
+
+def test_parse_duration_table():
+    from intranet_inspection.cli import _parse_duration
+
+    assert _parse_duration("300") == 300
+    assert _parse_duration("30s") == 30
+    assert _parse_duration("5m") == 300
+    assert _parse_duration("2h") == 7200
+    assert _parse_duration("1.5m") == 90
+    assert _parse_duration(" 5M ") == 300

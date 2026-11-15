@@ -12,6 +12,13 @@ engine:
   incremental: true      # 增量巡检开关
   resume: true           # 断点续检：大范围哈希校验中断后从断点继续
 
+# 守护模式（inspect daemon）的调度参数。周期从「本轮开始」计时，
+# 所以一轮跑 4 分钟、周期 5 分钟时，实际就是每 5 分钟一次，而不是 9 分钟。
+daemon:
+  interval: 300          # 巡检周期（秒）。命令行 --interval 30s/5m/2h 可临时覆盖
+  max_failures: 5        # 连续失败几轮后退出；无限重试等于把错误静默掉
+  run_on_start: true     # 启动立即跑一轮：晚 5 分钟才有结论会让人以为没起来
+
 cache:
   db_path: ../var/inspect.db   # SQLite WAL 状态库
 

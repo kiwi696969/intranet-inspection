@@ -119,8 +119,15 @@ def _package_data() -> dict:
     用 ``tomllib`` 而不是 YAML：``[tool.setuptools.package-data]`` 里的
     ``"intranet_inspection.report"`` 是带点号的**键名**，YAML 会把它读成嵌套结构，
     于是"声明了"和"没声明"看起来一样。
+
+    ``tomllib`` 是 3.11 才进标准库，而本项目声明 ``requires-python >= 3.10``
+    （验收机可能是 3.10）。这里不 skip 而是退回 ``tomli``：跳过等于在最老的
+    那个解释器上悄悄关掉打包检查，而恰恰是那台机器最需要它。
     """
-    import tomllib
+    try:
+        import tomllib
+    except ModuleNotFoundError:  # pragma: no cover - 3.10 上才走
+        import tomli as tomllib
 
     data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     return data.get("tool", {}).get("setuptools", {}).get("package-data", {})

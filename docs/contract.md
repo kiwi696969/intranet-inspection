@@ -1,10 +1,18 @@
-# 接口契约 v1.2
+# 接口契约 v1.4
+
 
 > 冻结日期：第 1 周（2026-11-10）
 > 状态：**已冻结**。
 > - **v1.1** 向后兼容增补：新增 `Reader.read_bytes`、`Finding.host`、字段键名对齐。
 > - **v1.2** 向后兼容增补：指纹算法升级为 `stable_token`、新增 §5.5 `log_sources[].host`、
 >   明确 `Severity` 保持四级（不引入 `critical`）、明确 checker 发现与未实现告警。
+> - **v1.3** 向后兼容增补：`Evidence` 新增 `raw_lines_total` / `raw_lines_shown`，
+>   报告可写「显示 5/37 行」；两者默认 `None`（未统计），旧数据与旧 checker 不受影响。
+> - **v1.4** 向后兼容增补：新增 §5.8 `daemon` 配置节与 `inspect daemon` 命令（FR-1.2）；
+>   指纹算法版本固化为常量 `models.FINGERPRINT_ALGO_VERSION` / `FINGERPRINT_SCHEME`，
+>   并进 `RunResult.summary()` 与 `state show`（消费方据此判断要不要清旧指纹）。
+>   不影响任何现有键的语义，B / C 的配置与代码无需改动 —— 所以是 `+0.1` 而不是 `v2`。
+
 > 维护人：A（架构与核心引擎）
 
 **这份文档不是说明文档，是硬约束。** B 和 C 在各自分支上按此并行开发，第 2 周开始不接受"接口对不上"作为延期理由。
@@ -67,11 +75,24 @@ for lineno, line in ctx.reader.iter_lines("/var/log/auth.log"): ...
 | `compliance` | `list[str]` | 等保条款 ID，如 `["8.1.4.1"]` | 配置注入 |
 | `fingerprint` | `str` | 去重指纹，属性自动计算 | 基类 |
 
-**fingerprint 规则（v1.2 最终口径）**：
+**fingerprint 规则（v1.2 最终口径，v1.4 补版本号）**：
 
 ```
+FINGERPRINT_SCHEME      = "sha256(rule_id|host|subject|stable_token)[:16]"
+FINGERPRINT_ALGO_VERSION = 3      # 1: 含 summary（错） 2: +host 3: summary→stable_token
 fingerprint = sha256(rule_id | host | subject | evidence.stable_token())[:16]
 ```
+
+两个常量都在 `models.py` 里，**是唯一权威定义**。改动输入串必须同步改 `FINGERPRINT_SCHEME`
+并给 `FINGERPRINT_ALGO_VERSION` 加一，否则消费方（C 的 `alert_state.json`、状态库
+`finding_seen`）会拿旧指纹继续比对，把现存问题当成"已通知过"。
+
+暴露位置：`RunResult.summary()["fingerprint_algo"]`、`StateStore.stats()["fingerprint_algo"]`、
+`inspect state show`。**消费方只要版本号不一致就必须丢掉旧指纹**（宁愿重发一轮，
+也不要静默漏发）；引擎自己在升级到新版算法时会输出一条提示说明"为什么告警又报了一遍"。
+
+> 早期这个版本号只活在聊天记录里（B 在盘上找过 `FINGERPRINT_ALGO = 3`，两棵树里都不存在），
+> 等于没有 —— 所以它的值现在必须有代码常量与用例盯着。
 
 `stable_token()` 是"身份摘要"，与给人看的 `summary()` 严格分开：
 
@@ -315,6 +336,29 @@ C 的 `severity.py` 只做"规则 → 等级"的策略覆盖，**不要**另建�
 
 ---
 
+### 5.8 `daemon` 配置节（v1.4 新增，可选）
+
+守护模式（FR-1.2）的调度参数单独成节，**不进 `engine`**：`engine` 描述"这一轮怎么跑"，
+`daemon` 描述"多久跑一轮"。混在一起会让"改并发"和"改周期"看起来是同一类改动。
+
+```yaml
+daemon:
+  interval: 300        # 秒，> 0。命令行 --interval 300 / 30s / 5m / 2h 可临时覆盖
+  max_failures: 5      # 连续失败几轮后退出（退出码 3）
+  run_on_start: true   # 启动立即跑一轮
+```
+
+三条语义是契约级的，改之前要通知全员：
+
+1. **周期从本轮开始计时**，不是从本轮结束。一轮 4 分钟、周期 5 分钟时，
+   实际就是 5 分钟一次；从结束再睡 5 分钟会变成 9 分钟一次。
+2. 单轮耗时超过周期时**不等待、立即开下一轮**，并输出一行提示 —— 实际周期
+   等于单轮耗时这件事必须说出来。
+3. 退出码与 `run` 不同：`0` 正常停止、`3` 连续失败到上限、`130` 被强制中断。
+   **"有高危"不进守护进程的退出码** —— 按 1 退出会被 systemd 反复重启。
+
+---
+
 ## 六、目录归属
 
 | 目录 | 归属 | 内容 |
@@ -322,6 +366,7 @@ C 的 `severity.py` 只做"规则 → 等级"的策略覆盖，**不要**另建�
 | `src/intranet_inspection/models.py` `context.py` `registry.py` `cli.py` | A | 契约层，改动需评审 |
 | `src/intranet_inspection/config/` | A | 配置解析、schema 校验、热加载 |
 | `src/intranet_inspection/engine/` | A | 线程池调度、超时隔离、状态缓存 |
+| `src/intranet_inspection/daemon.py` | A | 守护模式：周期调度、配置热加载（v1.4） |
 | `src/intranet_inspection/reader/` | B | FileReader / SnapshotReader |
 | `src/intranet_inspection/preprocess/` | B | 清洗、归一化、字段抽取 |
 | `src/intranet_inspection/checks/` | B 主，全员可加 | 各检查项实现 |

@@ -12,6 +12,8 @@
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from intranet_inspection.models import Evidence, Finding, Severity
@@ -166,3 +168,31 @@ def test_extreme_line_numbers_equivalent(locator):
 # ------------------------------- 残留缺陷（A 于 11-08 实测发现的三条）
 
 
+
+
+# --------------------------------------------------- 算法版本与文档对得上
+
+def test_fingerprint_matches_documented_scheme():
+    """把 scheme 字符串和代码绑在一起：改了 payload 忘了改文档，这条就红。
+
+    B 在盘上找过 ``FINGERPRINT_ALGO = 3``，两棵树里都不存在 —— 版本号只活在
+    口头约定里，等于没有。现在它是 models 里的常量，且有用例盯着。
+    """
+    from intranet_inspection.models import FINGERPRINT_ALGO_VERSION, FINGERPRINT_SCHEME
+
+    finding = make_finding()
+    payload = (
+        f"{finding.rule_id}|{finding.host}|{finding.subject}|{finding.evidence.stable_token()}"
+    )
+    assert hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16] == finding.fingerprint
+    assert "stable_token" in FINGERPRINT_SCHEME
+    assert FINGERPRINT_ALGO_VERSION == 3
+
+
+def test_algo_version_and_scheme_stay_in_sync():
+    """scheme 里写的环节数变了却没升版本，消费方就不会清库 —— 只能是同一个版本号。"""
+    from intranet_inspection.models import FINGERPRINT_ALGO_VERSION, FINGERPRINT_SCHEME
+
+    assert FINGERPRINT_ALGO_VERSION >= 3
+    assert "host" in FINGERPRINT_SCHEME
+    assert "summary" not in FINGERPRINT_SCHEME  # 1 版的老毛病，不能退回去

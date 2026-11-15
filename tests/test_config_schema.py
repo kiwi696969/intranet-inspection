@@ -66,6 +66,24 @@ def test_rejects_empty_candidates():
         AppConfig.model_validate({"targets": {"log_sources": [_source(candidates=[])]}})
 
 
+def test_candidates_accept_windows_drive_path():
+    """`candidates` 与 `baseline_paths` 必须同一个绝对路径判据。
+
+    只认 ``startswith("/")`` 的写法会让 Windows 演示机上任何 ``D:/...`` 候选
+    都被判非法 —— 而"这台机器跑不起来"往往会被当成"配置写错了"，
+    实际是校验器自己把平台差异当成了错误。
+    """
+    app = AppConfig.model_validate(
+        {
+            "targets": {
+                "log_sources": [
+                    _source(candidates=["D:/logs/auth.log", "/var/log/auth.log"])
+                ]
+            }
+        }
+    )
+    assert app.targets.log_sources[0].candidates[0] == "D:/logs/auth.log"
+
 def test_rejects_bad_source_name():
     """规则用 params.source 按名字引用，名字里有空格会让引用变成猜谜。"""
     with pytest.raises(ValidationError):
@@ -140,3 +158,32 @@ def test_source_by_name():
     )
     assert app.source_by_name("web") is not None
     assert app.source_by_name("nope") is None
+
+
+# ---------------------------------------------------------------- 守护模式（FR-1.2）
+def test_daemon_defaults_are_sane():
+    """默认 5 分钟一轮、启动即跑 —— 开箱就要能用，不用先查文档。"""
+    daemon = AppConfig.model_validate({}).daemon
+    assert daemon.interval == 300
+    assert daemon.max_failures == 5
+    assert daemon.run_on_start is True
+
+
+@pytest.mark.parametrize("value", [0, -1, 0.0])
+def test_daemon_interval_must_be_positive(value):
+    """0 或负数不是"关闭守护"，是忙等 —— 必须在这里拦住，不然 CPU 会被吃满。"""
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"daemon": {"interval": value}})
+
+
+def test_daemon_rejects_unknown_key():
+    """写成 intervall 不报错的话，实际周期还是默认 300s，没人看得出来。"""
+    with pytest.raises(ValidationError) as exc:
+        AppConfig.model_validate({"daemon": {"intervall": 60}})
+    assert "intervall" in str(exc.value)
+
+
+def test_daemon_max_failures_must_be_at_least_one():
+    """0 意味着"一次都不许失败"，那守护进程第一轮失败就退出，与"重试"相反。"""
+    with pytest.raises(ValidationError):
+        AppConfig.model_validate({"daemon": {"max_failures": 0}})

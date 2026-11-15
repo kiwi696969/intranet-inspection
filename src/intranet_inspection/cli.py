@@ -19,9 +19,10 @@ from rich.console import Console
 from rich.table import Table
 
 from .cli_baseline import baseline_app
-from .cli_compliance import compliance_app
 from .config.errors import ConfigError
 from .config.loader import check_config, load_config, parse_scalar
+from .config.reload import ConfigWatcher
+from .daemon import run_daemon
 from .engine import EngineError, InspectionEngine, StateStore
 
 MODE_CHOICES = ("auto", "full", "incremental")
@@ -48,6 +49,8 @@ app.add_typer(state_app, name="state")
 app.add_typer(baseline_app, name="baseline")
 # `inspect compliance check`（C 维护，实现在 cli_compliance.py）
 # 归属说明：这段逻辑要进 CI，所以不能留在 tools/ 当一次性脚本（A 2026-11-12 定）
+from .cli_compliance import compliance_app  # noqa: E402  需在 app 建好之后注册
+
 app.add_typer(compliance_app, name="compliance")
 # `inspect report`（C 维护，实现在 cli_report.py）
 # 归属说明：A 的骨架里写着"报告生成在 M5 由 C 接入"，本模块即该接入点。
@@ -131,6 +134,15 @@ def run(
         "--fail-on-high/--no-fail-on-high",
         help="存在高危时退出码为 1，便于脚本判定（FR-10.4）",
     ),
+    only: Optional[list[str]] = typer.Option(
+        None, "--only", help="只跑这些规则（按 ID，可重复）—— FR-1.3 的临时开关"
+    ),
+    skip: Optional[list[str]] = typer.Option(
+        None, "--skip", help="跳过这些规则（按 ID，可重复）—— 现场排查时最常用"
+    ),
+    timing: bool = typer.Option(
+        True, "--timing/--no-timing", help="输出每条规则的耗时分布（FR-1.7）"
+    ),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="不打印配置摘要，只输出结论"),
 ) -> None:
     """执行一次巡检：探测数据源 → 并发检查 → 冷静期去重 → 输出结论。
@@ -143,11 +155,30 @@ def run(
     cli_overrides = _parse_sets(set_)
     if dry_run is not None:
         cli_overrides["tool.dry_run"] = dry_run
+
+    # FR-1.3：按 ID 启用/禁用。走的是与配置文件同一套开关（rules.enabled / disabled），
+    # 不另造一条生效路径 —— 两条路径迟早不一致，而"命令行关了但配置里还开着"最难查。
+    only_ids = list(dict.fromkeys(only or []))
+    skip_ids = list(dict.fromkeys(skip or []))
+    if only_ids and skip_ids:
+        raise typer.BadParameter("--only 与 --skip 不能同时用：一个说「只跑谁」，一个说「别跑谁」")
+    if only_ids:
+        cli_overrides["rules.enabled"] = only_ids
+    if skip_ids:
+        cli_overrides["rules.disabled"] = skip_ids
+
     try:
         loaded = load_config(config, cli_overrides=cli_overrides)
     except ConfigError as exc:
         console.print(exc.to_text(), style="red")
         raise typer.Exit(code=1) from None
+
+    if unknown := [rid for rid in (*only_ids, *skip_ids) if loaded.rules.get(rid) is None]:
+        # 写错一个 ID 就静默少跑一条规则，是这套工具最难自证的一类错误
+        known = ", ".join(sorted(loaded.rules.rules))
+        console.print(f"规则 ID 不存在：{', '.join(unknown)}", style="red")
+        console.print(f"可用规则：{known}", style="dim")
+        raise typer.Exit(code=2) from None
 
     if not quiet:
         _print_summary(loaded)
@@ -166,6 +197,15 @@ def run(
     if result.findings:
         console.print()
         _print_findings(result.findings)
+
+    # FR-1.7：耗时放最后。它是排障信息，不该比结论先出现 ——
+    # 但也不能只在 -v 下才有："为什么这轮跑了 3 分钟"是现场第一句话。
+    if timing:
+        timing_lines = result.timing_lines()
+        if timing_lines:
+            console.print()
+            for line in timing_lines:
+                console.print(line, markup=False, highlight=False, soft_wrap=True)
 
     raise typer.Exit(code=result.exit_code if fail_on_high else 0)
 
@@ -189,6 +229,106 @@ def _print_findings(findings) -> None:
             finding.fingerprint,
         )
     console.print(table)
+
+
+_DURATION_UNITS = {"s": 1.0, "m": 60.0, "h": 3600.0}
+
+
+def _parse_duration(text: str) -> float:
+    """``"300"`` / ``"5m"`` / ``"2h"`` → 秒。
+
+    支持后缀是因为现场口算 30 分钟＝1800 最容易错，而周期写错一个数量级
+    （180 秒 vs 1800 秒）不会报错，只会"巡检怎么这么频繁/这么少"。
+    """
+    raw = (text or "").strip().lower()
+    suffix = raw[-1:]
+    if suffix in _DURATION_UNITS:
+        unit = _DURATION_UNITS[suffix]
+        body = raw[:-1].strip()
+    else:
+        unit = 1.0
+        body = raw
+    try:
+        value = float(body)
+    except ValueError:
+        raise typer.BadParameter(f"周期写法应为 300 / 30s / 5m / 2h，收到 {text!r}") from None
+    if value <= 0:
+        raise typer.BadParameter(f"周期必须大于 0，收到 {text!r}")
+    return value * unit
+
+
+@app.command()
+def daemon(
+    config: Optional[str] = typer.Option(None, "--config", "-c", help=_CONFIG_HELP),
+    interval: Optional[str] = typer.Option(
+        None,
+        "--interval",
+        "-i",
+        help="巡检周期，如 300 / 30s / 5m / 2h；缺省取配置里的 daemon.interval",
+    ),
+    set_: Optional[list[str]] = typer.Option(
+        None, "--set", "-s", help="命令行覆盖配置，可重复"
+    ),
+    mode: str = typer.Option(
+        "auto", "--mode", help="auto（按配置）/ full（每轮全量）/ incremental（复用未变源）"
+    ),
+    max_rounds: int = typer.Option(
+        0, "--max-rounds", help="跑满 N 轮后退出（0=不限）；自检与演练用"
+    ),
+    quiet: bool = typer.Option(False, "--quiet", "-q", help="不打印启动摘要，只输出每轮结论"),
+) -> None:
+    """守护模式：按周期反复巡检（FR-1.2）。
+
+    改配置不用重启：每轮开始前比对配置文件与规则文件的 mtime，变了就重载；
+    **重载失败保留上一份可用配置继续跑**，错误只播一次 —— 凌晨改坏一个字母
+    不该让巡检彻底停掉。
+
+    退出码：0 正常停止，3 连续失败到上限（配置一直坏 / 磁盘满），130 被强制中断。
+    "有高危"不进退出码 —— 守护进程按 1 退出会被 systemd 反复重启。
+    """
+    if mode not in MODE_CHOICES:
+        raise typer.BadParameter(f"--mode 只能是 {'/'.join(MODE_CHOICES)}，收到 {mode!r}")
+    if max_rounds < 0:
+        raise typer.BadParameter("--max-rounds 不能为负（0 表示不限）")
+
+    cli_overrides = _parse_sets(set_)
+    if interval is not None:
+        cli_overrides["daemon.interval"] = _parse_duration(interval)
+
+    try:
+        watcher = ConfigWatcher(config, cli_overrides=cli_overrides)
+    except ConfigError as exc:
+        console.print(exc.to_text(), style="red")
+        raise typer.Exit(code=1) from None
+
+    current = watcher.current
+    if not quiet:
+        _print_summary(current)
+        console.print(
+            f"守护周期：{current.app.daemon.interval:.0f}s"
+            f"（连续失败 {current.app.daemon.max_failures} 轮后退出）"
+        )
+        console.print("按 Ctrl-C 停止：当前这轮跑完再退出，连按两次立即中断")
+
+    def on_round(record, result) -> None:
+        # markup=False：结论行以 "[时间]" 开头，交给 rich 解析会被当成标签吞掉
+        console.print(record.line(), markup=False, highlight=False, soft_wrap=True)
+        if result is not None and result.findings:
+            console.print()
+            _print_findings(result.findings)
+
+    def out(line: str) -> None:
+        console.print(line, markup=False, highlight=False, soft_wrap=True)
+
+    try:
+        code = run_daemon(
+            watcher, mode=mode, max_rounds=max_rounds, on_round=on_round, out=out
+        )
+    except KeyboardInterrupt:
+        console.print("已强制中断（当前轮未完成，下一轮会从断点续检）", style="yellow")
+        raise typer.Exit(code=130) from None
+
+    raise typer.Exit(code=code)
 
 
 @config_app.command("validate")
@@ -369,6 +509,51 @@ def state_progress(
             f"\n{pending[0]['session']} 等 {len(pending)} 个会话下次会自动续检；"
             "要丢弃进度重算：inspect state progress --clear --session <会话>"
         )
+
+
+@state_app.command("prune")
+def state_prune(
+    config: Optional[str] = typer.Option(None, "--config", "-c", help=_CONFIG_HELP),
+    keep_days: int = typer.Option(7, "--days", help="保留最近几天已完成的会话记录"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="只统计会删掉多少，不真删"),
+) -> None:
+    """清理过期的**已完成**哈希会话（状态库瘦身）。
+
+    未完成的断点永不自动删 —— 那正是下次要接着算的东西。这条命令只动
+    "已完成且超过保留期"的会话记录，删掉后不会影响任何正在续检的任务。
+
+    定时任务里建议先 ``--dry-run`` 跑一周，确认数字合理再开真删：
+    ``--days`` 配小了的后果是"上次什么时候检过"这类历史被抹掉，
+    而这恰好是等保检查要看的东西。
+    """
+    from .engine.checkpoint import prune_sessions
+
+    if keep_days < 0:
+        console.print("--days 不能为负（0 表示只保留本次运行产生的记录）", style="red")
+        raise typer.Exit(code=1)
+
+    loaded, error = check_config(config)
+    if error or loaded is None:
+        console.print(error or "配置校验失败", style="red")
+        raise typer.Exit(code=1)
+
+    try:
+        with StateStore(loaded.app.cache.db_path) as store:
+            total = len(store.hash_sessions())
+            removed = prune_sessions(store, keep_days=keep_days, dry_run=dry_run)
+    except EngineError as exc:
+        console.print(f"状态库无法打开：{exc}", style="red")
+        raise typer.Exit(code=1) from None
+
+    if dry_run:
+        console.print(
+            f"预览：{total} 个会话里，{removed} 个已完成且超过 {keep_days} 天；"
+            "去掉 --dry-run 才会真删"
+        )
+    elif removed:
+        console.print(f"已清理 {removed} 个过期会话（保留最近 {keep_days} 天），共 {total} 个")
+    else:
+        console.print(f"没有超过 {keep_days} 天的已完成会话，无需清理")
 
 
 @state_app.command("reset")

@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import pytest
 
 from tests.conftest import build_loaded, make_rule
@@ -320,3 +322,143 @@ def test_summary_shape(engine):
     summary = engine.run().summary()
     for key in ("run_id", "mode", "counts", "coverage", "tasks", "findings", "suppressed"):
         assert key in summary
+# ---------------------------------------------------------------- level 配置生效性
+# 说明：这三条原本测的是"引擎发现 level 被丢弃后告警"。B 已把那 6 个 checker
+# 真正吃上 level（`checks/_common.resolve_levels`，保留 SUID→SGID 的梯度），
+# 根因修掉之后告警路径与 `RuleDef.level_declared` 一起删了 —— 现在只剩
+# "调级必须真的落到结论上"这一条仍然有意义。
+
+
+def test_level_is_accepted_by_log_rules(tmp_path, make_reader, auth_log_text):
+    """日志类 checker 的 params 有 level 字段，站点调级必须真的落到结论上。"""
+    rules = [
+        make_rule(
+            "ssh_root_login",
+            "log_pattern",
+            level="low",
+            params={
+                "source": "auth",
+                "pattern": r"Accepted \S+ for root from (?P<ip>\S+)",
+                "group_by": "ip",
+            },
+        )
+    ]
+    engine, _, _ = _engine(tmp_path, make_reader, files={AUTH: auth_log_text}, rules=rules)
+    result = engine.run()
+    assert {f.level for f in result.findings if f.rule_id == "ssh_root_login"} == {Severity.LOW}
+
+
+# ---------------------------------------------------------------- FR-1.7 耗时统计
+def _timing_result(rows):
+    """用给定的 (rule_id, status, ms) 造一个 RunResult，专测耗时视图。"""
+    from datetime import datetime, timezone
+
+    from intranet_inspection.engine import RunResult
+
+    now = datetime(2026, 11, 15, 10, 0, tzinfo=timezone.utc)
+    tasks = [
+        task_mod.TaskResult(rule_id=rid, checker_id=rid, status=status, duration_ms=ms)
+        for rid, status, ms in rows
+    ]
+    return RunResult(run_id="r-timing", started_at=now, finished_at=now, mode="full", tasks=tasks)
+
+
+def test_timing_lines_puts_slowest_first():
+    """先看最慢的那条 —— 它才是"这轮为什么慢"的答案。"""
+    result = _timing_result([("fast", task_mod.STATUS_OK, 10), ("slow", task_mod.STATUS_OK, 90)])
+    lines = result.timing_lines()
+    assert lines[0].startswith("耗时（2 条规则")
+    assert "0.10s" in lines[0]
+    assert "slow" in lines[1]
+    assert "fast" in lines[2]
+
+
+def test_timing_lines_excludes_reused_from_total():
+    """复用上轮的规则耗时是 0，按耗时排会沉底，看起来像"最快"，其实根本没跑。"""
+    result = _timing_result(
+        [("ran", task_mod.STATUS_OK, 50), ("cached", task_mod.STATUS_REUSED, 0)]
+    )
+    lines = result.timing_lines()
+    assert "复用 1 条不计时" in lines[0]
+    assert "0.05s" in lines[0]  # 合计只算真正跑过的
+    assert not any("cached" in line for line in lines)
+
+
+def test_timing_lines_reports_remaining_count():
+    """只列前 8 条时必须给出剩余条数与合计，否则会以为"就这些"。"""
+    rows = [(f"r{i}", task_mod.STATUS_OK, 100 - i) for i in range(10)]
+    lines = _timing_result(rows).timing_lines(limit=8)
+    assert any("其余 2 条合计" in line for line in lines)
+
+
+def test_timing_lines_empty_when_no_tasks():
+    assert _timing_result([]).timing_lines() == []
+
+
+def test_summary_carries_timing_with_status():
+    """报告层要按状态判断该不该把这条耗时当"真的跑了"来读。"""
+    result = _timing_result(
+        [("a", task_mod.STATUS_OK, 5), ("b", task_mod.STATUS_ERROR, 50)]
+    )
+    timing = result.summary()["timing"]
+    assert [row["rule_id"] for row in timing] == ["b", "a"]
+    assert timing[0]["status"] == task_mod.STATUS_ERROR
+
+
+def test_rules_really_run_in_parallel(tmp_path, make_reader):
+    """FR-1.4：并发不是"建了个线程池"，而是三条规则真的同时在跑。
+
+    判定用 Barrier(3) 而不是比耗时：三个探针必须互相等到齐才能继续。
+    串行执行时第三个永远到不了，前两个等超时后抛 BrokenBarrierError → 任务失败。
+    这比"墙钟时间 < 串行时间之和"稳得多 —— 后者在慢机器上会假红，在快机器上会假绿。
+    """
+    import threading
+
+    barrier = threading.Barrier(3, timeout=5.0)
+
+    def _probe(name):
+        class Probe:
+            id = name
+            requires: list[str] = []
+
+            def run(self, ctx):
+                barrier.wait()  # 只有三条同时在跑，这一行才能通过
+                return []
+
+        return Probe
+
+    probes = {f"barrier_{i}": _probe(f"barrier_{i}") for i in range(3)}
+    rules = [make_rule(rid, rid, level="info") for rid in probes]
+    engine, _, _ = _engine(
+        tmp_path,
+        make_reader,
+        files={},
+        rules=rules,
+        resolver=probes.get,
+        engine={"max_workers": 3},
+    )
+    result = engine.run()
+
+    assert [t.status for t in result.tasks] == [task_mod.STATUS_OK] * 3
+    assert result.failed_tasks == []
+
+
+def test_engine_warns_when_state_db_uses_another_fingerprint_algo(tmp_path, make_reader, auth_log_text):
+    """升级后"告警全又报了一遍"最容易被当成回归，原因必须写在输出里。"""
+    from intranet_inspection.engine import StateStore
+
+    db = tmp_path / "inspect.db"
+    with StateStore(db) as store:
+        store._conn.execute("UPDATE meta SET value = '1' WHERE key = 'fingerprint_algo'")
+        store._conn.commit()
+
+    loaded = build_loaded(
+        tmp_path,
+        log_sources=[{"name": "auth", "format": "syslog", "candidates": [AUTH]}],
+        rules=_rules(),
+    )
+    engine = InspectionEngine(loaded, reader=make_reader({AUTH: auth_log_text}))
+    engine.run()
+
+    assert any("另一版指纹算法" in w for w in engine.warnings)
+

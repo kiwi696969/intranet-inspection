@@ -24,7 +24,7 @@ from intranet_inspection.engine.state import (
     finding_from_dict,
     finding_to_dict,
 )
-from intranet_inspection.models import Evidence, Finding, Severity
+from intranet_inspection.models import FINGERPRINT_ALGO_VERSION, Evidence, Finding, Severity
 
 NOW = datetime(2026, 11, 8, 12, 0, tzinfo=timezone.utc)
 
@@ -227,3 +227,75 @@ def test_finding_serialization_keeps_compliance_and_detail():
     assert restored.compliance == ["8.1.4.1"]
     assert restored.detail == "补充说明"
     assert restored.evidence.reproduce == finding.evidence.reproduce
+
+
+# ---------------------------------------------------------------- 指纹算法版本
+def _emit_into(store, finding=None, *, window=60):
+    finding = finding or _finding()
+    return store.should_emit(
+        finding.fingerprint,
+        rule_id=finding.rule_id,
+        level=finding.level,
+        host=finding.host,
+        subject=finding.subject,
+        window_minutes=window,
+        now=NOW,
+    )
+
+
+def test_stats_expose_fingerprint_algo():
+    """C 的冷静期库要拿这个数判断"要不要清库"，所以它必须在运维可见的地方。"""
+    with StateStore(":memory:") as store:
+        assert store.stats()["fingerprint_algo"] == FINGERPRINT_ALGO_VERSION
+        assert store.fingerprint_algo_changed is False
+
+
+def test_reopening_the_same_db_is_not_an_algo_change(tmp_path):
+    """同一版本反复开关：不能每次都判成"算法变了"，否则守护模式每轮都告警。"""
+    db = tmp_path / "state.db"
+    with StateStore(db) as store:
+        _emit_into(store)
+    with StateStore(db) as store:
+        assert store.seen_count() == 1
+        assert store.fingerprint_algo_changed is False
+
+
+def test_old_db_without_algo_key_is_reported_once(tmp_path):
+    """老库没记版本 → 指纹来源不可知，报一次；写完键后不再重复。"""
+    db = tmp_path / "state.db"
+    with StateStore(db) as store:
+        _emit_into(store)
+        store._conn.execute("DELETE FROM meta WHERE key = 'fingerprint_algo'")
+        store._conn.commit()
+
+    with StateStore(db) as store:
+        assert store.fingerprint_algo_changed is True
+    with StateStore(db) as store:
+        assert store.fingerprint_algo_changed is False
+
+
+def test_changed_algo_version_is_detected(tmp_path):
+    db = tmp_path / "state.db"
+    with StateStore(db) as store:
+        _emit_into(store)
+        store._conn.execute(
+            "UPDATE meta SET value = ? WHERE key = 'fingerprint_algo'",
+            (str(FINGERPRINT_ALGO_VERSION + 1),),
+        )
+        store._conn.commit()
+
+    with StateStore(db) as store:
+        assert store.fingerprint_algo_changed is True
+        # 只记录不删：旧指纹留着无害，删了反而多一条"删数据"的代码路径
+        assert store.seen_count() == 1
+
+
+def test_garbage_algo_value_counts_as_changed(tmp_path):
+    """meta 被手工改成乱码时，宁可多报一次，也不要静默当成同版本。"""
+    db = tmp_path / "state.db"
+    with StateStore(db) as store:
+        store._conn.execute("UPDATE meta SET value = 'v3' WHERE key = 'fingerprint_algo'")
+        store._conn.commit()
+
+    with StateStore(db) as store:
+        assert store.fingerprint_algo_changed is True
