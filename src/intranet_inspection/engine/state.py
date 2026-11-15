@@ -32,7 +32,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-from ..models import Evidence, Finding, Severity
+from ..models import FINGERPRINT_ALGO_VERSION, Evidence, Finding, Severity
 from .errors import EngineError
 
 SCHEMA_VERSION = 3
@@ -189,6 +189,8 @@ class StateStore:
 
     def __init__(self, path: str | Path | None, *, busy_timeout: float = 5.0) -> None:
         self.path = str(path) if path is not None else ":memory:"
+        #: 库里旧指纹是否来自别的算法版本（打开时判定，见 _check_fingerprint_algo）
+        self.fingerprint_algo_changed = False
         self._lock = threading.RLock()
         target = self.path
         if target != ":memory:":
@@ -214,6 +216,7 @@ class StateStore:
             self._conn.executescript(_SCHEMA)
             self._migrate()
             self._record_schema_version()
+            self.fingerprint_algo_changed = self._check_fingerprint_algo()
             self._conn.commit()
 
     def _migrate(self) -> None:
@@ -264,6 +267,34 @@ class StateStore:
                 "UPDATE meta SET value = ? WHERE key = 'schema_version'",
                 (str(SCHEMA_VERSION),),
             )
+
+    def _check_fingerprint_algo(self) -> bool:
+        """记录/校验指纹算法版本，返回"库里的旧指纹是否来自别的算法"。
+
+        为什么只记录不清库：算法一换，旧指纹本来就不会再被命中，现存问题会
+        重新通知一遍 —— 这正是应该发生的事。清库省的那点空间不值得为它
+        多一条"删数据"的代码路径。
+
+        但**必须让人知道为什么**。升级后"所有告警又报了一遍"是最容易被误判成
+        回归的现象，所以这里留一个标记，由引擎写进 warnings 里说明原因。
+
+        老库没有这个键：那时还没记版本，库里指纹的来源无从判断 —— 有旧指纹就
+        当作"可能不兼容"，警告一次（写完键后就不再重复）。
+        """
+        row = self._conn.execute(
+            "SELECT value FROM meta WHERE key = 'fingerprint_algo'"
+        ).fetchone()
+        if row is not None:
+            try:
+                return int(row["value"]) != FINGERPRINT_ALGO_VERSION
+            except (TypeError, ValueError):
+                return True
+        seen = self._conn.execute("SELECT COUNT(*) AS n FROM finding_seen").fetchone()["n"]
+        self._conn.execute(
+            "INSERT INTO meta(key, value) VALUES('fingerprint_algo', ?)",
+            (str(FINGERPRINT_ALGO_VERSION),),
+        )
+        return bool(seen)
 
     # ---------------------------------------------------------------- 基础设施
     @contextmanager
@@ -613,6 +644,7 @@ class StateStore:
         return {
             "db": self.path,
             "schema_version": SCHEMA_VERSION,
+            "fingerprint_algo": FINGERPRINT_ALGO_VERSION,
             "fingerprints": self.seen_count(),
             "sources": self.source_count(),
             "runs": self.run_count(),

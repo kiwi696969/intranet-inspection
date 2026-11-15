@@ -478,3 +478,23 @@ def test_rules_really_run_in_parallel(tmp_path, make_reader):
 
     assert [t.status for t in result.tasks] == [task_mod.STATUS_OK] * 3
     assert result.failed_tasks == []
+
+
+def test_engine_warns_when_state_db_uses_another_fingerprint_algo(tmp_path, make_reader, auth_log_text):
+    """升级后"告警全又报了一遍"最容易被当成回归，原因必须写在输出里。"""
+    from intranet_inspection.engine import StateStore
+
+    db = tmp_path / "inspect.db"
+    with StateStore(db) as store:
+        store._conn.execute("UPDATE meta SET value = '1' WHERE key = 'fingerprint_algo'")
+        store._conn.commit()
+
+    loaded = build_loaded(
+        tmp_path,
+        log_sources=[{"name": "auth", "format": "syslog", "candidates": [AUTH]}],
+        rules=_rules(),
+    )
+    engine = InspectionEngine(loaded, reader=make_reader({AUTH: auth_log_text}))
+    engine.run()
+
+    assert any("另一版指纹算法" in w for w in engine.warnings)

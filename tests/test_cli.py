@@ -44,17 +44,32 @@ def test_checkers_empty_is_ok():
     assert r.exit_code == 0
 
 
-def test_run_default_is_dry_run():
-    """影子模式必须是默认值 —— 首次运行不得往外发告警（NFR-3.4）。"""
-    r = runner.invoke(app, ["run"])
+def test_run_default_is_dry_run(config_factory):
+    """影子模式必须是默认值 —— 首次运行不得往外发告警（NFR-3.4）。
+
+    **必须给一份最小配置，不能不带 -c**：不带 -c 会去巡检本机真实日志，
+    ``exit_code == 0`` 就变成了"这台机器有没有高危"的断言 —— B 那边有 30 条
+    真实高危，同样的用例在他的机器上就是红的，而代码一点没错。
+    """
+    path = config_factory(MINIMAL)
+    r = runner.invoke(app, ["run", "-c", str(path)])
     assert r.exit_code == 0
     assert "dry_run=True" in r.stdout
 
 
-def test_run_no_dry_run():
-    r = runner.invoke(app, ["run", "--no-dry-run"])
+def test_run_no_dry_run(config_factory):
+    path = config_factory(MINIMAL)
+    r = runner.invoke(app, ["run", "-c", str(path), "--no-dry-run"])
     assert r.exit_code == 0
     assert "dry_run=False" in r.stdout
+
+
+def test_example_config_is_parseable():
+    """随包发布的示例配置不许烂掉：现场第一步就是 ``config validate -c`` 它。"""
+    path = Path(__file__).resolve().parents[1] / "config" / "example.yaml"
+    r = runner.invoke(app, ["config", "validate", "-c", str(path)])
+    assert r.exit_code == 0
+    assert "配置校验通过" in r.stdout
 
 
 def test_run_accepts_config_path(config_factory):

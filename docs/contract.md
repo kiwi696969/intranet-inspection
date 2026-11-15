@@ -7,7 +7,9 @@
 >   明确 `Severity` 保持四级（不引入 `critical`）、明确 checker 发现与未实现告警。
 > - **v1.3** 向后兼容增补：`Evidence` 新增 `raw_lines_total` / `raw_lines_shown`，
 >   报告可写「显示 5/37 行」；两者默认 `None`（未统计），旧数据与旧 checker 不受影响。
-> - **v1.4** 向后兼容增补：新增 §5.8 `daemon` 配置节与 `inspect daemon` 命令（FR-1.2）。
+> - **v1.4** 向后兼容增补：新增 §5.8 `daemon` 配置节与 `inspect daemon` 命令（FR-1.2）；
+>   指纹算法版本固化为常量 `models.FINGERPRINT_ALGO_VERSION` / `FINGERPRINT_SCHEME`，
+>   并进 `RunResult.summary()` 与 `state show`（消费方据此判断要不要清旧指纹）。
 >   不影响任何现有键的语义，B / C 的配置与代码无需改动 —— 所以是 `+0.1` 而不是 `v2`。
 > 维护人：A（架构与核心引擎）
 
@@ -71,11 +73,24 @@ for lineno, line in ctx.reader.iter_lines("/var/log/auth.log"): ...
 | `compliance` | `list[str]` | 等保条款 ID，如 `["8.1.4.1"]` | 配置注入 |
 | `fingerprint` | `str` | 去重指纹，属性自动计算 | 基类 |
 
-**fingerprint 规则（v1.2 最终口径）**：
+**fingerprint 规则（v1.2 最终口径，v1.4 补版本号）**：
 
 ```
+FINGERPRINT_SCHEME      = "sha256(rule_id|host|subject|stable_token)[:16]"
+FINGERPRINT_ALGO_VERSION = 3      # 1: 含 summary（错） 2: +host 3: summary→stable_token
 fingerprint = sha256(rule_id | host | subject | evidence.stable_token())[:16]
 ```
+
+两个常量都在 `models.py` 里，**是唯一权威定义**。改动输入串必须同步改 `FINGERPRINT_SCHEME`
+并给 `FINGERPRINT_ALGO_VERSION` 加一，否则消费方（C 的 `alert_state.json`、状态库
+`finding_seen`）会拿旧指纹继续比对，把现存问题当成"已通知过"。
+
+暴露位置：`RunResult.summary()["fingerprint_algo"]`、`StateStore.stats()["fingerprint_algo"]`、
+`inspect state show`。**消费方只要版本号不一致就必须丢掉旧指纹**（宁愿重发一轮，
+也不要静默漏发）；引擎自己在升级到新版算法时会输出一条提示说明"为什么告警又报了一遍"。
+
+> 早期这个版本号只活在聊天记录里（B 在盘上找过 `FINGERPRINT_ALGO = 3`，两棵树里都不存在），
+> 等于没有 —— 所以它的值现在必须有代码常量与用例盯着。
 
 `stable_token()` 是"身份摘要"，与给人看的 `summary()` 严格分开：
 

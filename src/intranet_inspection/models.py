@@ -16,6 +16,21 @@ _LOCATOR_LINE_SUFFIX = re.compile(r":\d+(?:-\d+)?$")
 #: 身份摘要里直接列出路径的上限；超过就改用"计数 + 全量摘要"
 _MAX_TOKEN_PATHS = 8
 
+#: 指纹输入串的**唯一权威定义**。改 ``Finding.fingerprint`` 必须同步改这里。
+#:
+#: 指纹是"这条问题我通知过没有"的依据，消费方不止引擎自己：
+#: C 的 ``alert_state.json`` 也用指纹做冷静期。输入串一改，新旧指纹就不可比 ——
+#: 旧条目变成永远不会再命中的死条目，现存问题会被重发一遍。
+#: 所以消费方需要知道"算法换没换"，这就需要版本号。
+FINGERPRINT_SCHEME = "sha256(rule_id|host|subject|stable_token)[:16]"
+
+#: 指纹算法版本。历史：1 = ``rule_id|subject|summary``（含行号，天天变，错）；
+#: 2 = 加入 ``host``；3 = ``summary`` → ``stable_token``（v1.2，位置不再进身份）。
+#:
+#: 判断"要不要清库"只看这一个数：库里记的版本与本常量不一致，就必须丢掉旧指纹，
+#: 否则第一次升级会把"算法变了"读成"问题都还在、只是没通知过"。
+FINGERPRINT_ALGO_VERSION = 3
+
 
 def _normalize_path(path: str) -> str:
     """路径归一化：反斜杠转正斜杠，压缩重复分隔符。
@@ -167,6 +182,10 @@ class Finding:
         详见 ``Evidence.stable_token()``。
 
         ``host`` 也在身份里：去重是库内行为，但库里可能归集多台主机的结论。
+
+        输入串的定义在 :data:`FINGERPRINT_SCHEME` 里，改这里必须同步改它并给
+        :data:`FINGERPRINT_ALGO_VERSION` 加一 —— 指纹变了而版本号没变，消费方
+        （C 的 ``alert_state.json``）会继续拿旧指纹比对，等于把现有问题当"已通知"。
         """
         payload = f"{self.rule_id}|{self.host}|{self.subject}|{self.evidence.stable_token()}"
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]

@@ -38,7 +38,7 @@ from typing import Any, Callable, Sequence
 from ..config.loader import LoadedConfig
 from ..config.rules import RuleDef
 from ..context import Context
-from ..models import Finding, Severity
+from ..models import FINGERPRINT_ALGO_VERSION, Finding, Severity
 from ..preprocess import Preprocessor
 from ..reader import STATUS_OK, LogSource, SourceCoverage
 from ..reader.file_reader import FileReader
@@ -143,6 +143,8 @@ class RunResult:
             "duration_ms": round(self.duration_ms, 1),
             "config_digest": self.config_digest,
             "dry_run": self.dry_run,
+            #: 指纹算法版本。报告/冷静期库把它一起存档，换算法时才知道要不要清旧指纹
+            "fingerprint_algo": FINGERPRINT_ALGO_VERSION,
             "tasks": len(self.tasks),
             "failed": len(self.failed_tasks),
             "unimplemented": len(self.unimplemented_tasks),
@@ -346,12 +348,19 @@ class InspectionEngine:
         if self._external_state is not None:
             return self._external_state
         try:
-            return StateStore(self.app.cache.db_path)
+            store = StateStore(self.app.cache.db_path)
         except EngineError as exc:
             # 状态库不可用不能让巡检停摆：没有记忆只是"每次都会重发告警"，
             # 比"完全不巡检"轻得多
             self.warnings.append(f"状态库不可用（{exc}），本轮降级为内存模式：去重与增量失效")
             return StateStore(":memory:")
+        if getattr(store, "fingerprint_algo_changed", False):
+            # 升级后"告警全又报了一遍"最容易被误判成回归，先把原因说出来
+            self.warnings.append(
+                "状态库里的旧指纹来自另一版指纹算法：本轮起现存问题会全部重新通知一遍，"
+                "之后恢复正常（这是算法升级的正常现象，不是回归）"
+            )
+        return store
 
     # ---------------------------------------------------------------- 主流程
     def run(self, *, mode: str | None = None, now: datetime | None = None) -> RunResult:
