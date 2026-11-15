@@ -22,7 +22,7 @@ def test_help_exits_zero():
 
 def test_help_lists_all_commands():
     r = runner.invoke(app, ["--help"])
-    for cmd in ["version", "checkers", "run", "report", "config", "state", "baseline"]:
+    for cmd in ["version", "checkers", "run", "daemon", "report", "config", "state", "baseline"]:
         assert cmd in r.stdout
 
 
@@ -260,3 +260,47 @@ def test_run_no_timing_hides_timing(config_factory):
     r = runner.invoke(app, ["run", "-c", str(path), "--no-timing"])
     assert r.exit_code == 0
     assert "耗时（" not in r.stdout
+
+
+# ---------------------------------------------------------------- FR-1.2 守护模式
+def test_daemon_runs_requested_rounds(config_factory):
+    """``--max-rounds`` 是自检用的：先确认"能跑满两轮"，再上生产常驻。"""
+    # 周期给 0.05s：这条测的是"两轮都跑了"，不是定时精度（精度在 test_daemon.py 用假时钟测）
+    path = config_factory(MINIMAL + "\ndaemon:\n  interval: 0.05\n")
+    r = runner.invoke(app, ["daemon", "-c", str(path), "--max-rounds", "2", "-q"])
+    assert r.exit_code == 0
+    assert "第 1 轮完成" in r.stdout
+    assert "第 2 轮完成" in r.stdout
+    assert "守护结束" in r.stdout and "达到轮数上限" in r.stdout
+
+
+def test_daemon_interval_accepts_human_units(config_factory):
+    """30 分钟写成 30m，别让人心算 1800 写错一个数量级。"""
+    path = config_factory(MINIMAL)
+    r = runner.invoke(app, ["daemon", "-c", str(path), "--interval", "5m", "--max-rounds", "1"])
+    assert r.exit_code == 0
+    assert "守护周期：300s" in r.stdout
+
+
+def test_daemon_rejects_zero_or_bad_interval(config_factory):
+    path = config_factory(MINIMAL)
+    for bad in ("0", "abc", "-5m"):
+        r = runner.invoke(app, ["daemon", "-c", str(path), "--interval", bad])
+        assert r.exit_code != 0, bad
+
+
+def test_daemon_rejects_negative_max_rounds(config_factory):
+    path = config_factory(MINIMAL)
+    r = runner.invoke(app, ["daemon", "-c", str(path), "--max-rounds", "-1"])
+    assert r.exit_code != 0
+
+
+def test_parse_duration_table():
+    from intranet_inspection.cli import _parse_duration
+
+    assert _parse_duration("300") == 300
+    assert _parse_duration("30s") == 30
+    assert _parse_duration("5m") == 300
+    assert _parse_duration("2h") == 7200
+    assert _parse_duration("1.5m") == 90
+    assert _parse_duration(" 5M ") == 300

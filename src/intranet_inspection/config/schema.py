@@ -94,6 +94,23 @@ class EngineConfig(_Section):
     resume: bool = True
 
 
+class DaemonConfig(_Section):
+    """守护模式（FR-1.2）的调度参数。
+
+    单独成节而不是塞进 ``engine``：``engine`` 描述"这一轮怎么跑"（并发、超时），
+    这里描述"多久跑一轮"。前者一行配置改一次就跑完全一致，后者只在长时间驻留时
+    才有意义，混在一起会让"改并发"和"改周期"看起来是同一类改动。
+    """
+
+    #: 巡检周期（秒）。从**本轮开始**计时，不是从本轮结束 —— 见 daemon.py 的说明。
+    interval: float = Field(default=300.0, gt=0)
+    #: 连续失败多少轮后退出。留默认值而不是无限重试：配置改坏时每 5 分钟
+    #: 静默失败一次，人根本发现不了；退出后 systemd 会重启并留下失败记录。
+    max_failures: int = Field(default=5, ge=1)
+    #: 启动后立刻跑一轮。晚 5 分钟才出第一份结论会让人以为进程没起来。
+    run_on_start: bool = True
+
+
 class CacheConfig(_Section):
     #: SQLite 状态库路径。相对路径按**配置文件所在目录**解析。
     db_path: str = "var/inspect.db"
@@ -228,6 +245,7 @@ class AppConfig(_Section):
 
     tool: ToolConfig = Field(default_factory=ToolConfig)
     engine: EngineConfig = Field(default_factory=EngineConfig)
+    daemon: DaemonConfig = Field(default_factory=DaemonConfig)
     cache: CacheConfig = Field(default_factory=CacheConfig)
     targets: TargetsConfig = Field(default_factory=TargetsConfig)
     rules: RuleSwitchConfig = Field(default_factory=RuleSwitchConfig)
@@ -249,6 +267,7 @@ __all__ = [
     "AlertConfig",
     "AppConfig",
     "CacheConfig",
+    "DaemonConfig",
     "EngineConfig",
     "LogSourceConfig",
     "ReportConfig",
