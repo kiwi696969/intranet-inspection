@@ -1,157 +1,136 @@
-# A 交付说明 · M4（巡检引擎、增量与状态缓存）
+# A 交付说明 · M4（巡检引擎、增量与状态缓存、守护模式）
 
 | 项目 | 内容 |
 |---|---|
-| 里程碑 | M4 · 巡检执行与调度（FR-1）+ M3 遗留的增量与状态（FR-9） |
+| 里程碑 | M4 · 巡检执行与调度（FR-1 全七条）+ M3 遗留的增量与状态（FR-9） |
 | 负责人 | A（架构与核心引擎） |
-| 版本 | v1.0 |
-| 日期 | 2026-11-08 |
-| 状态 | 已完成，526 用例通过，覆盖率 93% |
+| 版本 | v1.1（v1.0 为 2026-11-08 首次交付） |
+| 日期 | 2026-11-15 |
+| 状态 | FR-1.1–1.7 全部落地，**761 用例通过**（29s），`verify_rules` 12 条全 `[ok]` |
 
 ---
 
-## 一、这轮做了什么
+## 一、FR-1 七条，逐条对应
 
-`inspect run` 从"只做配置校验"变成**真正执行巡检**：
+| 编号 | 要求 | 落点 | 状态 |
+|---|---|---|---|
+| 1.1 | 一条命令完成整轮巡检 | `inspect run` | ✅ |
+| 1.2 | 守护模式，按配置周期触发 | `inspect daemon` + `daemon` 配置节 | ✅ v1.1 新增 |
+| 1.3 | 按 ID 启用/禁用检查项 | `--only` / `--skip` + `rules.enabled/disabled` | ✅ v1.1 新增 |
+| 1.4 | 多检查项并发，并发数可配 | `engine.max_workers`，真并发由 `Barrier(3)` 用例锁死 | ✅ |
+| 1.5 | 单检查项超时后终止并记录 | `engine.task_timeout`，报告措辞"已放弃等待" | ✅ |
+| 1.6 | 单检查项异常不中断整轮，汇总失败清单 | `TaskResult` 六种状态 + `failed_tasks` + `lines()` 里的失败清单 | ✅ |
+| 1.7 | 输出每类检查项耗时统计 | `RunResult.timing_lines()` / `summary()["timing"]` | ✅ v1.1 新增 |
 
-```
-探测日志源 ──► 预处理成 Event ──► 并发跑各条规则 ──► 冷静期去重 ──► 汇总
-     │              │                    │              │              │
-  覆盖情况      按源分片缓存        超时/异常隔离    状态库记忆     RunResult
-```
-
-| 模块 | 行数 | 职责 |
-|---|---|---|
-| `engine/params.py` | 190 | 规则 `params` → checker 构造参数；未知键**报错**；`rule_id` / `level` 由引擎注入 |
-| `engine/coverage.py` | 130 | 按 `candidates` 顺序探测、行数统计、缺失时产出 `data_source_missing` |
-| `engine/task.py` | 215 | 单条规则执行：超时放弃、异常隔离、返回值校验、等保条款注入 |
-| `engine/state.py` | 390 | SQLite WAL：冷静期、按源分片的结论缓存、巡检记录 |
-| `engine/runner.py` | 590 | 主编排：Context 组装、并发调度、增量复用、去重、`RunResult` |
-
-对应需求：FR-1.1 / 1.3 / 1.4 / 1.5 / 1.6 / 1.7、FR-9.1 / 9.2 / 9.4、NFR-2.1 / 2.3、FR-10.4。
-（FR-1.2 守护模式留到 M7，先把单轮跑稳。）
+配套的 NFR：2.1（隔离，见 1.6）、2.3（WAL，M4 已做）、2.2（24 小时内存，M7 压测；本轮只做了"记录不留明细"这一半，见 §七）。
 
 ---
 
-## 二、六个决定，以及为什么这么定
+## 二、守护模式（FR-1.2）的四个取舍
 
-### 1. 去重按指纹 + 等级，等级升高要突破冷静期
+`inspect daemon` 不是 `while True: run(); sleep(300)`。四处会咬人的地方：
 
-同一指纹在 `dedup_window_minutes` 内只发一次；但 `medium → high` 例外。
+### 1. 周期从**本轮开始**计时，不是从本轮结束
 
-理由：冷静期的目的是"别重复打扰"，不是"别让人知道情况变糟了"。如果升级也被拦，
-最有价值的那条信息就被静默吞掉。
+一轮跑 4 分钟、周期 5 分钟时：
 
-### 2. 退出码按"存在高危"算，不按"本轮新发了几条"算
+| 计时起点 | 实际周期 |
+|---|---|
+| 本轮开始（现在的做法） | 5 分钟 |
+| 本轮结束 | 9 分钟 |
 
-`inspect run` 被冷静期拦下全部告警时，退出码**仍然是 1**。
+配置写着 5 分钟、日志里 9 分钟一次，现场只会怀疑"定时没生效"，而且无法自证。
+所以排下一次的时刻是 `本轮开始 + interval`，等待量是"离那个时刻还剩多少"。
 
-反例很具体：cron 每 5 分钟跑一次，第一次发现高危返回 1，第二次因为冷静期返回 0，
-监控面板立刻显示"恢复正常"——这是安全事故级的误报。
+### 2. 单轮超周期时不睡，直接下一轮，并且每轮明说一次
 
-### 3. 增量按日志源分片，不按整轮
+周期被单轮耗时"顶穿"时，实际周期就等于单轮耗时。这件事必须说出来 ——
+否则运维只能看到一个比配置更长的间隔，查到最后才发现是"规则太多跑不完"。
+提示是每轮一条，不是只报第一次：每次都超，就要每次都看得见。
 
-整轮命中才复用，在"日志天天增长"的真实环境里几乎从不命中，等于没做增量。
-现在 auth.log 追加几行只会重跑依赖 auth 的规则，nginx 那批直接吃缓存（NFR-1.3）。
+### 3. 单轮异常只记一轮失败；连续失败到上限才退出
 
-缓存 key = `配置指纹 | 生效规则集指纹 | 路径 | inode | size | mtime`。
+引擎内部已经把单条规则隔离了（1.6），但**配置重载、状态库打开、磁盘满**会在引擎外面炸。
+所以循环层还要再兜一次：
 
-**为什么要单独算"规则集指纹"**：`loaded.digest` 只覆盖配置文件与规则文件的**字节内容**，
-命令行 `-s ssh_brute_force.params.failed_attempts=5` 不在里面。现场调完阈值重跑却拿到
-旧结论——正好是最需要它准的时候。
+- `EngineError` → 记"巡检无法开始：…"；其它 `Exception` → 记 `类型: 消息`
+- 连续失败到 `daemon.max_failures`（默认 5）退出，退出码 **3**
+- 无限重试等于把错误静默掉；退出后 systemd 会重启并留下失败记录，人能看见
 
-### 4. 复用的是"结论"，不是"事件"
+`BaseException` 一律不拦 —— 把 `KeyboardInterrupt` 一起吞掉，人就停不掉进程了。
 
-未变的源直接复用上轮该源产出的 `Finding`，而不是"跳过它然后当作 0 条"。
-后者会把漏报伪装成"没问题"，性质比慢一秒严重得多。
-
-代价：缓存里存的是 JSON，`finding_from_dict()` 负责还原。它放在 `engine/state.py`
-而不是 `models.py`——`models` 属契约层，动它要全员评审，而"怎么持久化"是实现细节。
-
-### 5. "日志源没读到"和"规则引用了没配置的源"分开说
-
-| 情况 | 状态 | 修法 |
-|---|---|---|
-| 配了 `log_sources`，但候选路径都不存在 | `blocked` + `data_source_missing`（info） | 查目标机路径 / 权限 |
-| 规则写了 `params.source: nginx_access`，配置里没这个名字 | `blocked` + warning | 改配置 |
-
-两种情况都不算"失败"（不中断整轮），但都进"无结论清单"。报告里那一节存在的唯一目的，
-就是让"0 条高危"不能被读成"系统很安全"。
-
-### 6. 超时说"已放弃等待"，不说"已终止"
-
-Python 杀不掉正在跑的线程：`future.result(timeout)` 到点后我们只是不再等它。
-所以报告的措辞是"已放弃等待"，并且**该检查项本轮不产出任何结论**——
-半截结果当完整结论用，比没有结论更危险。
-
----
-
-## 三、顺带查出的三个真问题
-
-### 3.1 `builtin.yaml` 里 `file_integrity` 的 `ignore_mtime` 是死键
-
-`FileIntegrityParams` 里没有这个字段，改它没有任何效果——症状是"这个参数怎么调都没用"。
-而 `checks/baseline.py` 判定本来就只看内容哈希（`BaselineEntry` 注释写明 mtime 仅作参考），
-所以这个开关既无效又多余。**已从规则里删除并留注释说明**，没有补实现。
-
-### 3.2 `Finding.compliance` 一直没人填
-
-契约写的是"产出方：配置注入"，`compliance.yaml` 的映射也确实加载进了 `RuleDef.compliance`，
-但**没有任何代码把它写进 Finding**。于是等保矩阵那一章会是全空的。
-
-现在由引擎在收结果时统一注入（`task._normalize_findings`）：条款归属写在 `compliance.yaml`，
-checker 只负责检测。否则改一次条款要动 N 个 checker，必然有人漏改。
-
-### 3.3 `Preprocessor` 依赖 `reader.track_source()`，而它不在 `Reader` 协议里
-
-`preprocess/pipeline.py:87` 调用 `reader.track_source(source)`。`FileReader` 和
-`SnapshotReader` 都实现了，所以内置路径能跑；但**任何新 Reader 实现（含测试替身）
-不补这个方法就会 `AttributeError`**。
-
-这是契约缺口，已在 `docs/proposals/contract-track-source.md` 提了 v1.3 建议，
-**需要 B 确认**。当前的处理：`FakeReader` 已补上，引擎自己的探测走 `reader.exists()`，
-不依赖这个方法。
-
----
-
-## 四、接口变更（对 B / C）
-
-### 4.1 新增（C 做报告要用）
+### 4. 用 `Event.wait` 而不是 `time.sleep`
 
 ```python
-from intranet_inspection.engine import InspectionEngine, RunResult, StateStore
-
-result: RunResult = InspectionEngine(loaded).run(mode="auto")
-
-result.findings        # list[Finding]，通过冷静期、要发出去的
-result.suppressed      # list[Finding]，被冷静期拦下的
-result.coverage        # list[SourceCoverage]，§5.4 的数据源覆盖
-result.tasks           # list[TaskResult]，每条规则的执行记录（ok/reused/timeout/error/blocked/unimplemented）
-result.failed_tasks    # 失败清单（FR-1.6）
-result.blocked_tasks   # 依赖的源本轮没数据 → 结论为空
-result.counts          # {"high":1,"medium":2,...}
-result.exit_code       # 0 / 1（FR-10.4）
-result.summary()       # dict，写进快照/报告头
-result.lines()         # 现成的文本结论，CLI 在用
+self._wait = wait or self._stop.wait    # 生产走 Event.wait(秒)
 ```
 
-`TaskResult`：`rule_id / checker_id / status / findings / duration_ms / message / source`（FR-1.7 耗时统计在这）。
+`SIGTERM` 时 handler 置位，最后一次等待立刻返回，systemd 不用等到超时再 `SIGKILL`。
+`time.sleep` 不会被打断，最长会拖一整个周期。
 
-### 4.2 改了一个共享文件
+信号策略：**第一次 Ctrl-C 让当前这轮跑完**（半轮的哈希会话进状态库，下一轮要续检，
+日志上看着像"上次没跑完"）；**第二次恢复默认行为立即中断** —— 卡住时连按两下一定退得掉。
 
-`checks/_common.py` 的 `load_events()` 新增优先读 `ctx.extras["events_by_source"]`（按源索引的
-预置事件）。原 `extras["events"]` 路径完全保留，现有 checker 不用改。
+### 附：配置热加载
 
-**为什么非要加**：增量模式下只有"变了的源"被解析，`extras["events"]` 里自然缺别的源；
-而原来的逻辑是"有事件但一条都对不上 source → 抛 KeyError"，会把正常的增量场景判成配置错误。
+每轮开始前比对配置文件与规则文件的 `mtime`（`ConfigWatcher`，M2 就写好了，本轮才接上）：
 
-### 4.3 CLI
+- 重载成功 → 换一份 `LoadedConfig`，**引擎也重建**（`max_workers` / `task_timeout` 在构造时定下）
+- 重载失败 → **保留上一份可用配置继续跑**，错误只播一次（同一处错每轮重播就是刷屏）
+- 命令行覆盖（`--interval`）走 `cli_overrides`，重载后依然成立
+
+---
+
+## 三、退出码：三种终止要能分开处理
+
+| 命令 | 0 | 1 | 2 | 3 | 130 |
+|---|---|---|---|---|---|
+| `inspect run` | 无高危 | 有高危（含被冷静期拦下的） | 引擎起不来 / 规则 ID 不存在 | — | — |
+| `inspect daemon` | 正常停止 | — | 启动即失败（配置读不进来） | 连续失败到上限 | 被强制中断 |
+
+守护进程**不把"有高危"写进退出码**：按 1 退出会被 systemd 反复重启，
+而"发现了高危"本来就不是进程故障。
+
+---
+
+## 四、接口与 CLI 变更
+
+### 4.1 新增 CLI
 
 ```bash
-inspect run [--mode auto|full|incremental] [-q] [--fail-on-high/--no-fail-on-high]
-inspect state show [--runs 5]
-inspect state reset --yes      # 不做交互确认：cron 里跑会挂住
+inspect daemon [-c cfg] [--interval 300|30s|5m|2h] [--mode auto|full|incremental]
+               [--max-rounds N] [-q] [--set k=v]
+inspect run --only <id>... | --skip <id>...  [--timing/--no-timing]
+inspect state prune --days N [--dry-run]
 ```
+
+- `--only` 与 `--skip` 互斥；写了不存在的 ID → 退出码 2，并把可用 ID 列出来
+  （"写错一个 ID 就静默少跑一条"是这套工具最难自证的一类错误）
+- `--interval` 支持 `300` / `30s` / `5m` / `2h`：现场口算 30 分钟＝1800 最容易错，
+  而周期错一个数量级不会报错，只会"巡检怎么这么频繁"
+- `--max-rounds N` 是自检用的：先确认"能跑满两轮"，再上生产常驻
+
+### 4.2 新增配置节（契约 v1.4，可选）
+
+```yaml
+daemon:
+  interval: 300        # 秒
+  max_failures: 5
+  run_on_start: true
+```
+
+对 B / C **零影响**：不写就是默认值，`EngineConfig` 一个键没动。
+
+### 4.3 给 C 的两个字段（报告层会用）
+
+```python
+result.timing_lines(limit=8)   # 现成文本：按耗时降序，附"其余 N 条合计"
+result.summary()["timing"]     # [{"rule_id","status","duration_ms"}, ...]，已按耗时排序
+```
+
+注意**复用/跳过的规则不进耗时表**：它们的 `duration_ms` 是 0，参与排序会沉底，
+看起来像"最快"，其实根本没跑。`status` 一并给出，是为了让报告层自己判断
+这条耗时算不算数（`timeout` 的耗时不代表它跑完了）。
 
 ---
 
@@ -159,30 +138,55 @@ inspect state reset --yes      # 不做交互确认：cron 里跑会挂住
 
 | 文件 | 用例 | 覆盖点 |
 |---|---|---|
-| `test_engine_params.py` | 12 | 未知键、缺必填、未标注类型、`rule_id`/`level` 注入 |
-| `test_engine_state.py` | 17 | 冷静期四条分支、行号不影响指纹、缓存往返、缓存损坏降级、reset |
-| `test_engine_task.py` | 12 | 超时（真的没等）、异常、`None` 返回、错类型返回、未实现、等保注入 |
-| `test_engine_coverage.py` | 11 | 候选顺序、optional 静默、缺失证据、行数统计 |
-| `test_engine_runner.py` | 22 | 真 checker + 真日志端到端、并发、失败隔离、去重、增量复用、全量/增量一致、状态库降级 |
-| `test_cli.py`（新增 11 条） | — | `run` 真跑、`-q`、`--mode` 校验、`state show/reset` |
+| `test_daemon.py` | **20** | 周期语义（开始计时 / 超周期 / `run_on_start`）、失败隔离与计数复位、`KeyboardInterrupt` 穿透、停止时机、热加载（周期生效 / 换引擎 / 失败保旧且只播一次）、记录有界、回调异常不中断 |
+| `test_cli.py` | +6 | `daemon --max-rounds`、`--interval` 单位与非法值、`_parse_duration` 取值表（含 `1.5m` / ` 5M `） |
+| `test_config_schema.py` | +4 | `daemon` 默认值、`interval ≤ 0` 拒绝、未知键拒绝、`max_failures ≥ 1` |
+| `test_engine_runner.py` | +6 | 耗时表排序 / 复用不计入 / 其余条数、`summary()["timing"]` 带 status、真并发 `Barrier(3)` |
 
-**全量 526 passed（原 442），覆盖率 93%**；`engine/` 各模块 91–100%。
+定时语义**用假时钟测**，不用真等：
+
+- 真时间只能测出"它跑了"，测不出"周期从开始还是从结束算"——而这两个差 40%
+- 并发用 `Barrier(3)` 而不是比墙钟：串行时第三个永远到不了，必然红；
+  比耗时在慢机器上假红、在快机器上假绿（这条反向验过：`max_workers=1` 时必失败）
+
+## 六、本轮顺带修的两处（合并 B 的 v3.1 包时发现）
+
+| 问题 | 症状 | 修法 |
+|---|---|---|
+| `schema._check_candidates` 仍写 `startswith("/")` | Windows 上任何 `D:/logs/x.log` 候选被判非法 | 改用同文件的 `_is_absolute_path` |
+| `file_integrity.py` 里 mtime 提示块粘了两遍 | `ignore_mtime: false` 时每条提示产出两份相同 Finding | 删掉重复块，用例改**计数 + 指纹唯一** |
+
+第二条比"多一行重复"严重：原有用例用 `in` 断言，重复一倍的输出也能过 ——
+不是"碰巧没报"，是断言方式本身对重复无感。
 
 ---
 
-## 六、待确认
+## 七、还没做的（诚实清单）
+
+| 项 | 为什么没做 | 谁 / 何时 |
+|---|---|---|
+| NFR-2.2 24 小时内存 ≤ 10% | 需要真跑 24h 压测。本轮只做了一半：`RoundRecord` 不留 `Finding`，记录数封顶 50 | M7 |
+| NFR-1 性能指标 | 同上，需 10 万行样本 + 压测脚本 | M7 |
+| 守护进程的 PID 文件 / 互斥锁 | 两个守护实例同时跑不会坏数据（WAL + 指纹去重），但会重复做同等量的 IO。留在部署脚本层解决 | M8 |
+| 报告层未接引擎 | 等 C 的模板 | C / M5 |
+
+---
+
+## 八、待确认
 
 | # | 事项 | 找谁 |
 |---|---|---|
-| 1 | `track_source` 是否正式写进 `Reader` 协议（见提案） | B |
-| 2 | 报告模板要用 `RunResult` 的哪些字段；`raw_lines` 最多 5 行的限制是否够 | C |
-| 3 | 告警通道的冷静期：引擎已按指纹判过一次，C 的通道层是否还需要自己再判一次（建议不要，重复实现必然不一致） | C |
-| 4 | `inspect run` 的退出码语义（含被拦下的高危也算 1）是否符合你们的使用方式 | B / C |
+| 1 | `track_source` 是否正式写进 `Reader` 协议（提案仍无回复，M5 前必须定） | B |
+| 2 | 6 个 checker 吃 `level`：口径已修正为"只覆盖主等级，不压平 SUID→SGID 梯度" | B |
+| 3 | `check_compliance.py` 的 `rule_id` 误报（引擎强制注入，工具该同口径过滤） | B |
+| 4 | 报告要不要显示"本轮是复用还是真跑"——`timing` 已带 `status`，由报告层决定 | C |
+| 5 | `rules/compliance.yaml` 属 C 独占，合并时按归属取（不按"谁的分支新"取） | C |
 
 ---
 
-## 七、下一步
+## 九、下一步
 
-1. **M7 守护模式**：`--interval` 周期巡检 + 配置热加载（`config/reload.py` 已就绪但没接进引擎）。
-2. **M5 报告**：等 C 的模板落地，`inspect report` 读 `RunResult` 即可，引擎侧不用改。
-3. **CI 推送**：本地已积压提交，缺仓库地址与带 `workflow` scope 的 PAT。
+1. **M5 报告**：C 的模板落地后 `inspect report` 读 `RunResult` 即可，引擎侧预计不用改。
+2. **M7 性能与 24h**：压测脚本 + 长跑内存曲线；同时把 `config/reload.py` 已有的
+   "重载失败保留旧配置"用到 `run` 单次模式（现在只有 `daemon` 用得上）。
+3. **GitHub 推送**：本地已积压 8 个提交，缺仓库地址与带 `workflow` scope 的 PAT。

@@ -3,9 +3,10 @@
 运行于内网的轻量级安全巡检工具，零外网依赖。对主机日志、文件完整性、配置合规做周期性巡检，
 输出**可解释告警（证据链）**与**等保 2.0 合规证据**，支持**快照回放**与**增量巡检**。
 
-> 当前状态：第 5 周 · 契约 v1.2 已冻结 · B 的 M1–M5 全部合入（reader / preprocess /
-> checks / baseline / snapshot 回放），A 的 M4 巡检引擎已接入：并发调度、超时隔离、
-> 冷静期去重、按日志源的增量复用、SQLite WAL 状态库。**526 个用例通过，覆盖率 93%。**
+> 当前状态：契约 **v1.4** 已冻结 · B 的 M1–M5 已合入（reader / preprocess / checks /
+> baseline / snapshot 回放），A 的 M4 已收口：FR-1 全七条落地 —— 并发调度、超时隔离、
+> 按 ID 启停、耗时统计、冷静期去重、按日志源的增量复用、SQLite WAL 状态库，
+> 以及守护模式（周期巡检 + 配置热加载）。**761 个用例通过。**
 > 报告生成（HTML/JSON/MD）由 C 在 M5 接入，`inspect report` 目前仍是占位。
 
 ## 文档索引
@@ -83,11 +84,18 @@ inspect baseline accept --roots /etc --reason "apt upgrade openssh" --operator k
 inspect run                          # 执行一轮巡检：探测数据源 → 并发检查 → 去重 → 结论
 inspect run --mode full              # 忽略增量缓存，全部重跑（FR-9.4）
 inspect run -q --no-fail-on-high     # 只输出结论；即使有高危也返回 0（给看板用）
+inspect run --only ssh_brute_force   # 只跑指定规则（--skip 反之；写错 ID 直接报错）
+inspect run --timing                 # 附每类检查项的耗时分布（默认开，--no-timing 关）
+inspect daemon --interval 5m         # 守护模式：按周期反复巡检，改配置不用重启
+inspect daemon --max-rounds 2 -q     # 自检：只跑两轮就退出，确认能起来再常驻
 inspect state show                   # 状态库：记住多少指纹、缓存哪些源、最近几轮
+inspect state prune --days 7 --dry-run   # 预览会清掉多少过期会话（未完成的断点永不删）
 inspect state reset --yes            # 清空记忆（下一轮会把老问题当新问题重发一遍）
 ```
 
-> **退出码**：`0` 无高危 / `1` 存在高危（含被冷静期拦下的）/ `2` 引擎起不来。
+> **退出码**：`run` —— `0` 无高危 / `1` 存在高危（含被冷静期拦下的）/ `2` 引擎起不来。
+> `daemon` —— `0` 正常停止 / `3` 连续失败到上限 / `130` 被强制中断；**"有高危"不进退出码**，
+> 否则 systemd 会把它当故障反复重启。
 > 被冷静期拦下也算高危，是因为"一小时前通知过"不等于"问题没了"——
 > 每 5 分钟跑一次的定时任务若因此返回 0，监控面板会显示"恢复正常"。
 
