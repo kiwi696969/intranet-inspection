@@ -7,10 +7,12 @@
 
 from __future__ import annotations
 
+import os
 from types import SimpleNamespace
 
 import pytest
 
+from intranet_inspection.config.reload import ConfigWatcher
 from intranet_inspection.config.schema import AppConfig
 from intranet_inspection.daemon import (
     EXIT_TOO_MANY_FAILURES,
@@ -449,3 +451,46 @@ def test_records_only_keep_summary_not_findings():
     assert record.findings == 5
     assert not hasattr(record, "run_result")
     assert all(not isinstance(value, list) for value in vars(record).values())
+
+
+def test_daemon_picks_up_a_real_config_change(config_factory):
+    """真 ConfigWatcher + 真文件：假 watcher 测不出"接线接错了"。
+
+    场景就是运维的日常：守护进程跑着，有人把周期从 60s 改成 30s。
+    """
+    path = config_factory(
+        """
+        cache:
+          db_path: var/x.db
+        daemon:
+          interval: 60
+        """
+    )
+    watcher = ConfigWatcher(path)
+    clock = FakeClock()
+    sleeps: list[float] = []
+    seen: list = []
+
+    def wait(seconds):
+        sleeps.append(seconds)
+        clock.advance(seconds)
+        if len(sleeps) == 1:
+            path.write_text(
+                "cache:\n  db_path: var/x.db\ndaemon:\n  interval: 30\n", encoding="utf-8"
+            )
+            # 强制 mtime 前移：部分文件系统的精度是 1 秒，写完立刻读会"没变"
+            stamp = os.stat(path).st_mtime + 30
+            os.utime(path, (stamp, stamp))
+
+    daemon = Daemon(
+        watcher,
+        engine_factory=lambda loaded: (seen.append(loaded), FakeEngine(clock))[1],
+        wait=wait,
+        clock=clock,
+        out=lambda line: None,
+    )
+    daemon.max_rounds = 3
+    daemon.run()
+
+    assert sleeps == [60.0, 30.0]
+    assert len({id(item) for item in seen}) == 2  # 换过配置就换过引擎
