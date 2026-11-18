@@ -3,13 +3,29 @@
 | 项目 | 内容 |
 |---|---|
 | 提案人 | A（架构与核心引擎） |
-| 状态 | **待 B 确认**（`reader/` 与 `preprocess/` 归 B） |
+| 状态 | **已确认（B，2026-11-15）**：写入协议，代码已落地 |
 | 影响契约 | `docs/contract.md` §三 Reader 协议 |
 | 关联需求 | FR-2.1 / 2.2（日志源指定）、FR-8（快照回放）、FR-9.4（增量与全量一致） |
 | 关联里程碑 | M4（A 接引擎时暴露）· M5（快照回放） |
 | 提出时间 | 2026-11-08 |
 
 ---
+
+> **2026-11-15 补记（B 的确认）**
+>
+> 同意写入协议，且**已经落地**，不需要再问第四次：
+>
+> | 项 | 状态 | 位置 |
+> |---|---|---|
+> | `Reader` 协议声明 `resolve_source` / `track_source` | 已加 | `context.py` §Reader（带 docstring 说明分工）|
+> | `Preprocessor.iter_events` 注解改为协议 | 已改 | `preprocess/pipeline.py`（`collect_events` 同步）|
+> | 三个实现都满足协议 | 已验证 | `FileReader` / `SnapshotReader` / `FakeReader` |
+> | 守门用例 | 已加 | `tests/test_reader_protocol.py`（5 条）|
+>
+> 为什么不再讨论"用 `getattr` 兜底"：`preprocess` 对它的依赖是**硬依赖**（每轮都要
+> 统计覆盖情况），可选能力才该用 `getattr`。给可选能力兜底、给硬依赖立协议。
+>
+> 剩下归 A 的一件事：`docs/contract.md` §三 补这两个方法的条目（代码已先行，文档随后）。
 
 ## 一、问题
 

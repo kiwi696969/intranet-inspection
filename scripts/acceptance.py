@@ -14,7 +14,7 @@
 | 1 | 单元 / 集成用例全绿 | M1–M7 功能闭环 |
 | 2 | 12 条规则全部装配成功、产出带 rule_id 的结论 | M3「一条构造的异常日志走完全链路」 |
 | 3 | 等保映射 12 条 + 条款 8.1.4.1~10 齐全 | M6「合规矩阵」 |
-| 4 | 端到端：造靶场 → 出报告，11 条告警（8/2/1/0）+ 2 项未判定 | M6「一条命令完成全流程」 |
+| 4 | 端到端：造靶场 → 出报告，14 条告警（10/3/1/0）+ 2 项未判定 | M6「一条命令完成全流程」 |
 | 5 | 快照回放与真机**逐条指纹一致** | M4/M5「可复盘」 |
 | 6 | 打包产物：无编译产物、条目数符合预期 | M8「交付物」 |
 
@@ -118,12 +118,27 @@ def check_end_to_end() -> Check:
         [
             PYTHON, "-m", "intranet_inspection.cli", "report",
             "-c", str(config), "--dry-run", "--no-fail-on-high",
+            # `--fresh`：2026-11-16 起 `inspect report` 默认**回放状态库里的快照**，
+            # 不带它而库里没快照时会明确报错（这是刻意的：不允许"顺手跑一轮"）。
+            # 验收要验的是"现场跑一轮能不能出正确数字"，所以必须带 --fresh。
+            "--fresh",
         ]
     )
     text = result.stdout or ""
     line = next((item for item in text.splitlines() if "告警" in item and "条" in item), "")
     undetermined = next((item for item in text.splitlines() if "结论完整" in item), "")
-    ok = result.returncode == 0 and "11 条" in line and "high 8" in line and "未判定" in undetermined
+    # 数字口径的历史（改这里前先看这段）：
+    #   11 条（8/2/1）—— 2026-11-15 之前。当时 `extras["baseline_path"]` 没注入，
+    #                    `file_integrity` 拿不到基线、恒 0 条，靶场那三处变更**一条都报不出来**。
+    #   14 条（10/3/1）—— 2026-11-15 起。注入之后三处变更各出一条（改/删 high、增 medium），
+    #                    这一项才第一次真的覆盖了"完整性检查"。
+    # 所以这个数字变大**不是回归**，而是原来那 3 条被沉默掉了。文档里的对照表要一起改。
+    ok = (
+        result.returncode == 0
+        and "14 条" in line
+        and "high 10" in line
+        and "结论完整" in undetermined
+    )
     detail = " ".join(part.strip() for part in (line, undetermined) if part.strip()) or "(未找到统计行)"
     return Check("端到端巡检", ok, detail)
 

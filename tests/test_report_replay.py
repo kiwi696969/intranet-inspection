@@ -311,3 +311,40 @@ def test_state_prune_snapshots_dry_run_deletes_nothing(tmp_path: Path) -> None:
     assert "会删掉 1 份" in result.output
     with _state(config) as store:
         assert store.snapshot_count() == 2
+
+
+# --------------------------------------------------- 「0 条」的两种含义（C 2026-11-18）
+def test_replay_does_not_claim_zero_suppression_when_it_did_not_judge(tmp_path: Path) -> None:
+    """回放没判告警层冷静期，就不许写「0 条被抑制」。
+
+    这是 ``test_replay_keeps_the_suppressed_count_visible`` 的反面，也是最容易漏的
+    那一格：回放**第一轮**时 ``suppressed`` 真的是 0，于是旧模板原样印出
+    「另有 0 条在冷静期内被抑制」——**那是假话**。真相是"没判"，不是"判了没有"。
+
+    同一个 ``0``，三种含义：真没抑制 / 没读到 / 没判。报告必须能分开。
+    """
+    config = make_config(tmp_path)
+    first = run_report(str(config))  # 第一轮：引擎没有可压的东西
+    assert first.suppressed == 0, "前提没成立：这条用例要的正是 suppressed=0 的回放"
+
+    replay = report_from_snapshot(str(config))
+    assert replay.suppressed == 0
+    text = replay.paths["markdown"].read_text(encoding="utf-8")
+    assert "告警层冷静期未重判" in text, "回放报告没交代「没判」这件事"
+    assert "另有 0 条在冷静期内被抑制" not in text, "回放报告把「没判」写成了「判过、没有」"
+    html = replay.paths["html"].read_text(encoding="utf-8")
+    assert "告警层冷静期未重判" in html
+
+
+def test_fresh_report_still_says_suppressed_in_plain_words(tmp_path: Path) -> None:
+    """反向守门：现场跑的那条路径不能被上面那条改坏。
+
+    真机跑到这里就是"判过了、确实 0 条"，直说「被抑制」才是对的；
+    若为了照顾回放把真机文案也改成"未重判"，那就是拿一个新的模糊换掉一个假的清楚。
+    """
+    config = make_config(tmp_path)
+    outcome = run_report(str(config))
+    assert outcome.suppressed == 0
+    text = outcome.paths["markdown"].read_text(encoding="utf-8")
+    assert "在冷静期内被抑制" in text
+    assert "告警层冷静期未重判" not in text, "真机报告不该带「未重判」"

@@ -13,9 +13,13 @@
 本文件的分工：
 
 - ``test_file_integrity_*`` —— checker 侧我改的部分，**已生效**；
-- ``test_engine_replay_*`` —— 引擎侧（``engine/runner.py`` 的复用分支，A 的文件），
-  以 ``xfail(strict=True)`` 记录缺口：他一接上，这条会变 XPASS 并让 CI 红，
-  提醒删掉标记 —— 让"已知缺口"不会安静地变成"以为已经修好"。
+- ``test_engine_replay_*`` —— 引擎侧（``engine/runner.py`` 的复用分支）。
+
+> 历史：``test_engine_replay_does_not_reuse_source_cache`` 曾以 ``xfail(strict=True)``
+> 记录"引擎未隔离回放态"这个缺口，并约定"接上就变 XPASS、请删标记"。
+> 2026-11-15 引擎侧已加 ``is_replay`` 短路，用例转为正式通过，标记已删除。
+> 这条留在这里是为了保住那个机制的记忆 —— **已知缺口要能被"修好"这个动作顶红**，
+> 否则它会安静地变成"以为已经修好"。
 """
 
 from __future__ import annotations
@@ -236,16 +240,14 @@ class _CountingReader:
         return self._inner.iter_lines(path)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="引擎侧未隔离回放态（engine/runner.py 的增量复用分支，A 的文件）；"
-    "A 接上后本用例会 XPASS → 请删掉这个标记",
-)
 def test_engine_replay_does_not_reuse_source_cache(tmp_path):
     """回放不得命中增量源缓存：命中就意味着"复现"根本没读快照。
 
-    实测（2026-11-14）：``reused_sources={'auth': True}``，``iter_lines`` 调用 **0 次**，
-    且 ``RunResult.warnings`` 为空 —— 报告上一切正常。
+    实测（2026-11-14，修前）：``reused_sources={'auth': True}``、``iter_lines`` 调用
+    **0 次**、``RunResult.warnings`` 为空 —— 报告上一切正常。
+
+    修后（11-15）：``engine/runner.py`` 在增量复用分支前加了 ``is_replay`` 短路，
+    本用例由 ``xfail(strict)`` 转为**正式通过** —— 标记已按约定删除。
     """
     from intranet_inspection.engine import InspectionEngine, StateStore
 
@@ -322,6 +324,13 @@ def _dual_rule_setup(tmp_path):
     规则里的路径写**相对形式**（``etc/cron.d``）：Reader 带 ``root`` 时，真机读的是
     ``root/etc/cron.d``，快照清单里存的也是 ``etc/cron.d/...`` —— 两边同一个字符串，
     才谈得上"回放与真机比对"。写绝对路径的话回放会一条都匹配不上（清单里没有那个前缀）。
+
+    ``patterns`` 必须给**真实正则**。它原来是空列表，而 ``CronScan`` 在"没有模式"时
+    直接返回空（这是对的：那一项等于没开）。于是这条用例在 Linux 上拿到 0 条结论，
+    ``assert len(live.findings) >= 1`` 就红；在 Windows 上却靠 ``suid_scan`` 的
+    「权限位不可信」INFO 凑到了 ≥1 —— **用一条"判不了"的结论满足了断言**，
+    平台差异把"这个站点到底有没有命中"这个前提遮住了。现在给确定性的 pattern，
+    两边都靠同一处真实命中说话。
     """
     from intranet_inspection.config.loader import LoadedConfig
     from intranet_inspection.config.rules import RuleDef, RuleSet
@@ -339,7 +348,10 @@ def _dual_rule_setup(tmp_path):
                 name="可疑定时任务",
                 level="high",
                 checker="cron_scan",
-                params={"paths": ["etc/cron.d"], "patterns": []},
+                params={
+                    "paths": ["etc/cron.d"],
+                    "patterns": [r"curl\s+.*\|\s*(ba)?sh"],
+                },
                 enabled=True,
                 compliance=("8.1.4.4",),
             ),

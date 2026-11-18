@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import secrets
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
@@ -53,6 +54,12 @@ from .state import StateStore, finding_from_dict
 MODE_AUTO = "auto"
 MODE_FULL = "full"
 MODE_INCREMENTAL = "incremental"
+
+BASELINE_CANDIDATES = (
+    "var/baseline/baseline.json",
+    "../var/baseline/baseline.json",
+)
+
 
 
 def _utcnow() -> datetime:
@@ -421,6 +428,12 @@ class InspectionEngine:
 
             if mode != MODE_INCREMENTAL:
                 continue
+            # 快照回放**不得复用上一轮的结论**：清单里原样存着采集时的 inode/size/mtime，
+            # 所以"先真机跑一轮、再回放同一份快照"的签名会完全一致 —— 复用就变成
+            # `reused=True` + `iter_lines` 调用 0 次，报告上写着"复现成功"，实际一个字没读。
+            # 回放态主动放弃增量，宁可慢，也不能把"没读"说成"没变"。
+            if getattr(self.reader, "is_replay", False):
+                continue
             cached = state.load_source(source.name)
             if cached is None or cached.get("signature") != signature:
                 continue
@@ -473,6 +486,9 @@ class InspectionEngine:
                 # 完整性检查的目标清单与豁免清单来自站点配置，不属于规则定义。
                 # 早前没注入，内置 file_integrity 规则一直空转（见 docs/a-delivery-m3.md）
                 "baseline_paths": list(self.app.targets.baseline_paths),
+                # 落盘基线：找不到时 `_resolve_baseline_path` 已写过 warning，这里不重复。
+                # 不注入的后果是 `file_integrity` 退化成"现场自比"、恒 0 条 —— 与"没有差异"同形。
+                "baseline_path": self._resolve_baseline_path(),
                 "whitelist": list(self.app.targets.whitelist),
             },
         )
@@ -701,7 +717,80 @@ class InspectionEngine:
             finding = missing_finding(coverage, source)
             if finding is not None:
                 collected.append(finding)
+
+        # `Finding.host` 由**引擎**统一注入（契约 §二：checker 不填，填了就是越界）。
+        # 不注入的后果不是报错，是每条结论都写 `localhost`：邮件主题、syslog 报文、
+        # 报告"受检主机"列全印它，而 host 还进指纹 —— 多主机归集时同一问题会互相吞。
+        # 无条件覆盖（而不是"仅当为 localhost 时覆盖"）是刻意的：契约说 checker 不填，
+        # 填了任何值都属越界，统一改写比"猜哪个值可信"更可靠。
+        if self._host and self._host != "localhost":
+            collected = [replace(item, host=self._host) for item in collected]
         return collected
+
+    def _resolve_baseline_path(self) -> str | None:
+        """找到「落盘基线」文件就返回路径，都没有返回 ``None``。
+
+        ## 为什么这件事必须在引擎里做
+
+        ``file_integrity`` 有三种"0 条"：真没差异 / 没基线 / 基线路径没传进来。
+        前两种在报告上完全同形。契约 §5.4 的口径是"读不到 ≠ 没问题"，
+        所以引擎的职责是**把第三种消灭掉**：能找到就注入，找不到就在 ``warnings``
+        里明确写一句。只做注入不做声明，等于把沉默从 checker 挪到引擎。
+
+        ## 只注入"确实存在的文件"
+
+        不注入一个不存在的路径：``Baseline.load`` 会抛 ``FileNotFoundError``，
+        而 checker 侧拿到异常只能退化 —— 退化后又回到"自己跟自己比"。
+        检查一次是否存在比让异常在 20 层调用之后被吞掉便宜得多。
+
+        ## 用 ``os.path.isfile`` 而不是 ``self.reader.exists``
+
+        基线是**执行机的数据文件**，不是被巡检主机的文件：
+        `inspect baseline accept` 把它写在本地 ``var/baseline/`` 下，
+        `Baseline.load()` 也是直接读本地路径（不走 reader）。
+        用 ``reader.exists`` 判断的后果是两种 Reader 都不对 —— 带 ``root`` 的
+        ``FileReader`` 会去靶场目录里找，``SnapshotReader`` 会去清单里找，
+        而回放恰恰要用真机上建的那份基线来对照。
+        """
+        base = getattr(self.loaded, "base_dir", None)
+        explicit = str(getattr(self.app.targets, "baseline_file", "") or "")
+        if explicit:
+            # 显式配置优先，且**不去猜别的候选**：配了就按配的来。
+            # 找不到就明说，不静默回落到 var/baseline —— 那会让"配错了"看起来像"没配"。
+            if os.path.isfile(explicit):
+                return explicit
+            tried = [explicit]
+        else:
+            tried = []
+            for relative in BASELINE_CANDIDATES:
+                if base is None:
+                    break
+                # normpath：候选里有 `../`，不归一化的话注入的字符串是
+                # `config/../var/baseline/baseline.json`，与 `accept` 打印的路径不同形 ——
+                # 排查时两个人对不上同一个文件，比路径错更难查。
+                candidate = os.path.normpath(str(base / relative))
+                tried.append(candidate)
+                if os.path.isfile(candidate):
+                    return candidate
+
+        if self.app.targets.baseline_paths:
+            if explicit:
+                hint = (
+                    f"`targets.baseline_file` 指向的 {explicit!r} 不存在；"
+                    "配了就不再回落到默认位置 —— 请修正路径或删掉该项改用默认探测"
+                )
+            else:
+                hint = (
+                    "先执行 `inspect baseline accept --roots ... --reason 初始化`，"
+                    "或在 `targets.baseline_file` 里显式指定基线文件"
+                )
+            self.warnings.append(
+                "未找到落盘基线（已试：{}）；file_integrity 退化为「现场自比」，"
+                "本轮对「文件是否被修改」**没有结论** —— 0 条不等于文件没被动过。"
+                "{}。".format("、".join(tried) or "（无候选路径）", hint)
+            )
+        return None
+
 
     # ---------------------------------------------------------------- 落盘
     def _persist(

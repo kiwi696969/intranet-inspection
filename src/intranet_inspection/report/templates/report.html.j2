@@ -36,6 +36,7 @@
   <h1>内网安全巡检报告</h1>
   <table class="kv">
     <tr><td>受检主机</td><td>{{ meta.host }}</td></tr>
+    <tr><td>报告轮次</td><td><code>{{ meta.run_id }}</code></td></tr>
     <tr><td>运行平台</td><td>{{ meta.platform }}<br><span class="muted">{{ meta.platform_note }}</span></td></tr>
     <tr><td>生成时间</td><td>{{ meta.generated_at }}</td></tr>
     <tr><td>工具版本</td><td>{{ meta.tool_version }}（{{ meta.mode }}）</td></tr>
@@ -46,7 +47,9 @@
       <span class="tag medium">中 {{ meta.counts['中'] }}</span>
       <span class="tag low">低 {{ meta.counts['低'] }}</span>
       <span class="tag info">信息 {{ meta.counts['信息'] }}</span>
-      <span class="muted">合共 {{ meta.total }} 条，另 {{ meta.suppressed }} 条被抑制，{{ meta.undetermined_total }} 项未判定（不计入）</span>
+      {% if meta.replay %}<span class="muted">合共 {{ meta.total }} 条，另 {{ meta.suppressed }} 条被引擎冷静期压住；<strong>告警层冷静期未重判</strong>，{{ meta.undetermined_total }} 项未判定（不计入）</span>
+      {% else %}<span class="muted">合共 {{ meta.total }} 条，另 {{ meta.suppressed }} 条被抑制，{{ meta.undetermined_total }} 项未判定（不计入）</span>
+      {% endif %}
     </td></tr>
   </table>
 
@@ -203,7 +206,7 @@
 
   <h2>4. 被抑制的告警</h2>
   {% if suppressed %}
-  <p class="muted">{{ meta.suppressed }} 条在冷静期内重复出现，已入库未重复通知。<strong>抑制不等于没发生。</strong></p>
+  <p class="muted">{% if meta.replay %}快照回放：这 {{ meta.suppressed }} 条由<strong>引擎冷静期</strong>压住（那一轮的事实）；告警层冷静期未重判。{% else %}{{ meta.suppressed }} 条在冷静期内重复出现，已入库未重复通知。<strong>抑制不等于没发生。</strong>{% endif %}</p>
   <table>
     <tr><th>规则</th><th>问题</th><th>对象</th><th>等级</th><th>原因</th><th>累计次数</th></tr>
     {% for alert in suppressed %}
@@ -213,7 +216,11 @@
     {% endfor %}
   </table>
   {% else %}
+  {% if meta.replay %}
+  <p class="muted">引擎冷静期这一轮没压住任何条目；<strong>告警层冷静期未重判</strong> —— 提醒状态库不参与回放。</p>
+  {% else %}
   <p class="muted">本轮无被抑制的告警。</p>
+  {% endif %}
   {% endif %}
   {% if suppressed %}
   <p class="muted">「累计次数」标 <code>≥2</code> 的条目由引擎冷静期压住（状态在引擎状态库），

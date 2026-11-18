@@ -106,7 +106,16 @@ targets:
     - name: nginx_access
       format: nginx
       candidates: ["{logs}/nginx_access.log"]
+  # 显式指定落盘基线：本靶场把基线放在 var/demo/baseline/，不在默认的
+  # var/baseline/ 下。不写这一项，`run` 找不到基线就会退化成"现场自比"、
+  # 完整性检查恒 0 条 —— 基线白建，而报告上看不出区别。
+  baseline_file: "{demo}/baseline/baseline.json"
   baseline_paths:
+    # `{target}` 这一项**必须留着**：`suid_unexpected` 的 roots 是这个目录本身，
+    # 而快照只采"配置里写到的路径"（不级联父目录）。漏了它，回放时这个根查不到状态，
+    # suid_scan 会多出一条「1 个扫描根未能判定」—— 真机 14 条、回放 15 条，
+    # "回放一致性"验收就是这么红的。
+    - "{target}"
     - "{target}/passwd"
     - "{target}/shadow"
     - "{target}/ssh/sshd_config"
@@ -142,9 +151,12 @@ rules:
     world_writable_sensitive:
       params:
         paths: ["{target}/passwd", "{target}/shadow", "{target}/ssh/sshd_config"]
-    hash_check:
-      params:
-        roots: ["{target}/passwd", "{target}/shadow", "{target}/ssh/sshd_config", "{target}/crontab", "{target}/cron.d"]
+    # 这里原本还有一段 `hash_check: {params: {roots: [...]}}` —— **删掉了**。
+    # `hash_check` 不是规则 id（12 条规则里没有它，checker 表里也没有），
+    # 所以这段配置从来没生效过，只是每轮启动打印一句
+    # "rules.overrides 里的 'hash_check' 在规则文件中不存在，已忽略"。
+    # 演示现场的每一句提示都会被当成"哪里配错了"，死配置必须删掉而不是留着。
+    # 真正做文件哈希的是 `file_integrity`，它的扫描范围来自 `targets.baseline_paths`。
 
 alert:
   dedup_window_minutes: 60
@@ -194,14 +206,23 @@ def build(tamper: bool, snapshot: bool = False) -> None:
         shutil.copyfile(FIXTURES / name, LOGS / dest)
 
     # 建基线（跳过不存在路径 —— 演示站点本来就不全）
+    #
+    # ⚠️ 这里的 roots 必须与 `targets.baseline_paths` **同一个写法**（都是绝对路径）。
+    # 基线的键就是"传进来的 roots 原样"，而运行时 checker 拿 `baseline_paths` 原样去查 ——
+    # 一边 `target/etc/passwd`（相对靶场根）、一边 `/abs/.../target/etc/passwd`，
+    # 结果是同一批文件**同时**被判"基线中的文件已消失"和"基线外新增"：
+    # 5 个文件刷出 10 条假告警（5 high + 5 medium）。
+    #
+    # 这个口径分裂在 `baseline_path` 注入之前是看不见的（那时完整性检查恒 0 条），
+    # 属于"修好一个沉默、露出另一个口径"的典型。
     roots = [
-        "./target/etc/passwd",
-        "./target/etc/shadow",
-        "./target/etc/ssh/sshd_config",
-        "./target/etc/crontab",
-        "./target/etc/cron.d",
+        str(TARGET / "passwd"),
+        str(TARGET / "shadow"),
+        str(TARGET / "ssh" / "sshd_config"),
+        str(TARGET / "crontab"),
+        str(TARGET / "cron.d"),
     ]
-    baseline = build_baseline(FileReader(root=DEMO), roots)
+    baseline = build_baseline(FileReader(), roots)
     baseline_path = DEMO / "baseline" / "baseline.json"
     baseline_path.parent.mkdir(parents=True, exist_ok=True)
     baseline.save(baseline_path)

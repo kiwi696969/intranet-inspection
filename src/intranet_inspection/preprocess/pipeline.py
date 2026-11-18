@@ -23,7 +23,7 @@ from typing import Iterator
 
 from ..models import Event
 from ..reader import LogSource, SourceCoverage, resolve_candidates
-from ..reader.file_reader import FileReader
+from ..context import Reader
 from ..reader.sources import STATUS_OK
 from .multiline import MultiLineMerger, Record
 from .parsers import Parsed, W3CParser, get_parser, is_w3c, wants_multiline
@@ -82,7 +82,7 @@ class Preprocessor:
         self._last_ts: datetime | None = None
         self._source_host: str | None = None
 
-    def iter_events(self, reader: FileReader, source: LogSource) -> Iterator[Event]:
+    def iter_events(self, reader: Reader, source: LogSource) -> Iterator[Event]:
         self.stats = PreprocessStats()
         self._last_ts = None
         self._source_host = source.host
@@ -228,7 +228,7 @@ class Preprocessor:
             self.stats.failures.append(reason)
 
 
-def collect_events(reader: FileReader, source: LogSource, **kwargs) -> tuple[list[Event], PreprocessStats]:
+def collect_events(reader: Reader, source: LogSource, **kwargs) -> tuple[list[Event], PreprocessStats]:
     """便捷封装：一次性拿全量事件与统计（测试与报告用；大文件请用 ``iter_events``）。"""
     pre = Preprocessor(**kwargs)
     events = list(pre.iter_events(reader, source))

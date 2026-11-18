@@ -198,6 +198,8 @@ class AlertPipeline:
         rule_runs: Sequence[dict[str, Any]] = (),
         pre_suppressed: Sequence[Finding] = (),
         pre_suppressed_reason: str = "engine_cooldown",
+        run_id: str = "",
+        replay: bool = False,
     ) -> AlertBundle:
         now = now or datetime.now(timezone.utc)
         items = list(findings)
@@ -338,6 +340,12 @@ class AlertPipeline:
             checkpoints=tuple(checkpoints),
             unimplemented=tuple(unimplemented),
             rule_runs=tuple(rule_runs),
+            # 报告头要印这一轮的 run_id。由调用方带下来，这一层不生成 ——
+            # 自己生成一个的话，终端和报告就是两个 id 了。
+            run_id=run_id,
+            # 回放态：本层没有历史状态，``suppressed`` 不代表"没有抑制"而是"没判"，
+            # 报告必须能把这两件事分开写。
+            replay=replay,
             # 显式传入优先；否则取第一条结论的 host。两者都空就留空串，
             # 由 ``AlertBundle.host_label`` 回落 —— 不在这一层编主机名。
             host=host or next(
@@ -375,6 +383,7 @@ def bundle_from_result(
     *,
     pipeline: AlertPipeline | None = None,
     dry_run: bool | None = None,
+    replay: bool = False,
 ) -> AlertBundle:
     """把引擎的 ``RunResult`` 直接变成报告可用的 ``AlertBundle``。
 
@@ -416,6 +425,8 @@ def bundle_from_result(
         rule_runs=rule_runs,
         now=getattr(result, "finished_at", None),
         dry_run=getattr(result, "dry_run", True) if dry_run is None else dry_run,
+        run_id=str(getattr(result, "run_id", "") or ""),
+        replay=replay,
     )
 
 

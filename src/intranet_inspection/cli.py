@@ -59,6 +59,19 @@ from .cli_report import report_command  # noqa: E402  必须在 app 建好之后
 
 app.command(name="report")(report_command)
 
+# `inspect selfcheck`（装机自证：六项，无外网无 pytest 也能跑）
+# 与 `scripts/acceptance.py` 的分工：那个是开发机上的验收自检（跑 pytest），
+# 这个是目标机上的安装自证（只碰包内 API），两者都用但都不替代对方。
+from .selfcheck import selfcheck_command  # noqa: E402
+
+app.command(name="selfcheck")(selfcheck_command)
+
+# `inspect diff` —— 两次快照的差异对比（FR-8.3）
+# 只读 `run_snapshot`，不重跑；不可比时退出码 2（与 `report` 无快照同口径）。
+from .cli_diff import diff_command  # noqa: E402
+
+app.command(name="diff")(diff_command)
+
 console = Console()
 
 VERSION = "0.1.0"
@@ -143,14 +156,44 @@ def run(
     timing: bool = typer.Option(
         True, "--timing/--no-timing", help="输出每条规则的耗时分布（FR-1.7）"
     ),
+    report: bool = typer.Option(
+        False,
+        "--report/--no-report",
+        help="跑完顺手出报告（md/html/json）。默认影子模式：记进报告，不投递通道",
+    ),
+    notify: bool = typer.Option(
+        False,
+        "--notify/--no-notify",
+        help="配合 --report：本轮按正式模式投递告警通道（隐含 --report）",
+    ),
+    out_dir: Optional[str] = typer.Option(
+        None, "--out", "-o", help="报告输出目录；缺省取配置里的 report.output_dir"
+    ),
+    keep: Optional[int] = typer.Option(
+        None, "--keep", help="只保留最近 N 份报告（按 run_id 计）；缺省取配置值"
+    ),
     quiet: bool = typer.Option(False, "--quiet", "-q", help="不打印配置摘要，只输出结论"),
 ) -> None:
     """执行一次巡检：探测数据源 → 并发检查 → 冷静期去重 → 输出结论。
 
-    报告生成（HTML/JSON/MD）在 M5 由 C 接入，本命令当前输出结构化文本。
+    加 ``--report`` 可以一轮出报告（M5 的接入点）：引擎**只跑一次**，
+    终端里的结论与报告里的结论是同一次运行的两个视图。
     """
     if mode not in MODE_CHOICES:
         raise typer.BadParameter(f"--mode 只能是 {'/'.join(MODE_CHOICES)}，收到 {mode!r}")
+
+    # ``--notify`` 要投递，``--dry-run`` 明说不投递 —— 两个都写就是没想清楚要哪个，
+    # 与其猜一个，不如在解析阶段挡掉。挡在 here 而不是调用处，是为了让报错带上参数名。
+    if notify and dry_run is True:
+        raise typer.BadParameter(
+            "--notify 与 --dry-run 冲突：前者要投递，后者只记录不发送",
+            param_hint="--notify",
+        )
+    want_report = report or notify
+    if want_report and dry_run is None:
+        # 默认影子：``report`` 是"给我留一份记录"，``notify`` 才是"发出去"。
+        # 报告是给人看的，投递是给值班手机响的 —— 这两件事不该由同一个默认值决定。
+        dry_run = not notify
 
     cli_overrides = _parse_sets(set_)
     if dry_run is not None:
@@ -207,7 +250,43 @@ def run(
             for line in timing_lines:
                 console.print(line, markup=False, highlight=False, soft_wrap=True)
 
+    if want_report:
+        _emit_report(loaded, result, out_dir=out_dir, keep=keep)
+
     raise typer.Exit(code=result.exit_code if fail_on_high else 0)
+
+
+def _emit_report(loaded, result, *, out_dir: Optional[str], keep: Optional[int]) -> None:
+    """给 ``run`` 补出具报告。**本轮已经跑过，绝不在这里跑第二遍。**
+
+    ``cli_report.report_from_result()`` 只是 ``_render`` 的一个薄入口，模板渲染、
+    通道投递、合规矩阵、保留策略全部走那一份代码 —— 这里连一行报告逻辑都不该有。
+    两份实现的下场是确定的：某天只改了一处，从此终端和报告各说一套。
+
+    报告失败不吞结论：结论已经打在上面了，但"要了报告却没出"必须用退出码说出来，
+    否则守护脚本会以为这一轮一切正常。
+    """
+    from .cli_report import print_outcome, report_from_result
+
+    try:
+        outcome = report_from_result(
+            loaded,
+            result,
+            out_dir=out_dir,
+            keep=keep,
+            host=loaded.app.targets.host or None,
+        )
+    except ConfigError as exc:
+        console.print(exc.to_text(), style="red")
+        raise typer.Exit(code=1) from None
+    except EngineError as exc:
+        console.print(f"报告无法生成：{exc}", style="red")
+        raise typer.Exit(code=2) from None
+    except Exception as exc:  # noqa: BLE001  与 ``inspect report`` 同口径
+        console.print(f"报告生成失败：{type(exc).__name__}: {exc}", style="red")
+        raise typer.Exit(code=2) from None
+
+    print_outcome(outcome)
 
 
 def _print_findings(findings) -> None:

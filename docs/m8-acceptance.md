@@ -25,12 +25,12 @@ python scripts/acceptance.py --quick  # 跳过 pytest，只跑其余五项（约
 ```
 检查项          结果   关键数字 / 失败原因
 ------------------------------------------------------------
-用例全绿        PASS   1026 passed, 1 xfailed in 15.15s
+用例全绿        PASS   1209 passed in 64.85s
 12 条规则装配   PASS   12 条规则产出结论
 等保映射自检    PASS   规则 12 条（启用 12 / 未启用 0）/ 映射 12 条 / 条款 10 个
-端到端巡检      PASS   告警 11 条（high 8 / medium 2 / low 1 / info 0） 结论完整 否（2 项未判定）
-回放一致性      PASS   真机 13 条 / 回放 13 条，指纹一致
-打包复检        PASS   194 条目、编译产物 0 个
+端到端巡检      PASS   告警 14 条（high 10 / medium 3 / low 1 / info 0） 结论完整 否（2 项未判定）
+回放一致性      PASS   真机 16 条 / 回放 16 条，指纹一致
+打包复检        PASS   214 条目、编译产物 0 个
 
 验收通过：6 项全部 PASS
 ```
@@ -64,21 +64,26 @@ python scripts/acceptance.py --quick  # 跳过 pytest，只跑其余五项（约
 # ① 造一个可复现的靶场（含三处变更 + 一份示例快照 + 基线）
 python scripts/demo_site.py --tamper --snapshot
 
-# ② 一次跑完：巡检 → 告警 → 报告（md + html）
-inspect report -c var/demo/config.yaml --dry-run
+# ② 一次跑完：巡检 → 告警 → 报告（md + html + json）
+#  --fresh = 现场跑一轮；不带它默认回放状态库里的最近一轮快照
+inspect report -c var/demo/config.yaml --dry-run --fresh
 #   期望：告警 11 条（high 8 / medium 2 / low 1 / info 0）、结论完整 否（2 项未判定）
 
-# ③ 再跑一轮：全部进冷静期 —— 这是"抑制不等于没发生"
+# ③ 再来一轮并**回放**它：新版默认就回放，不带 --fresh
 inspect report -c var/demo/config.yaml --dry-run
-#   期望：告警 0 条、抑制 11 条（冷静期内，问题仍在）
+#   期望：告警 0 条、抑制 14 条（冷静期内，问题仍在）
 
 # ④ 看报告
 #   var/demo/reports/report-<时间戳>.md / .html
 #   重点看第 0.5 节（未能判定）、第 4 节（被抑制）、等保矩阵
 
+# ④.5 两轮差异：证明"告警变 0"不等于"问题消失"
+inspect diff -c var/demo/config.yaml
+#   期望：新增 0 / 消失 0 / 未判定 0 / 不变 16 —— 一条都没少
+
 # ⑤ 回放：同一份快照 + 同一个 checker，结论逐条一致（指纹相同）
 python scripts/acceptance.py --quick
-#   第 5 项：真机 13 条 / 回放 13 条，指纹一致
+#   第 5 项：真机 16 条 / 回放 16 条，指纹一致
 ```
 
 演示时可以主动说的三句：
@@ -101,8 +106,8 @@ python scripts/acceptance.py --quick
 | 2 | **只认 `\n` 换行** | 旧 Mac 风格（只有 `\r`）的日志会被当成 1 行 | 改热路径去兼容几乎不存在的格式不值；现在会**发警告**并给转换命令 | B（已按"出声"处理）|
 | 3 | **断点复用信 `size+mtime`** | 巡检中断窗口内被改、又保留了 size/mtime（`cp -p`）会漏报 | 续检的固有代价；关掉 `resume` 可规避 | B（用例已钉住，`docs/b-delivery.md` 4.32）|
 | 4 | **`run` 与 `report` 两个入口** | 同一轮 `run` 说"冷静期拦截 13"、`report` 说"抑制 11 + 未判定 2"，读者会以为哪个错了 | 两个数都对，是分拣口径不同；收敛入口属 CLI 边界 | A |
-| 5 | **`Finding.host` 恒 `localhost`** | 邮件主题、syslog 字段、指纹里的 host 段都受影响（多主机部署会互相吞）| `targets.host` 未注入 Finding | A |
-| 6 | **`extras["baseline_path"]` 未注入** | 配了 `baseline.json` 的站点仍"自己跟自己比"，恒 0 条（`baseline_paths` 已注入，是另一件事）| 引擎少一行赋值 | A |
+| 5 | ~~`Finding.host` 恒 `localhost`~~ **已解决（11-15）** | 以前多主机部署会互相吞告警；现在 demo 16 条结论的 host 集合 = `{'demo-host'}` | A 已注入 `targets.host` | A（已闭环）|
+| 6 | ~~`extras["baseline_path"]` 未注入~~ **已解决（11-15）** | 以前配了基线的站点恒 0 条；现在 demo 从 11 条变 14 条，`selfcheck` 能验"完整性三态各 1 条" | A 补了 `_resolve_baseline_path()` + `baseline_file` 配置项 | A（已闭环）|
 | 7 | **解析占 90% 耗时** | 10 万行 1424 ms，其中解析 1291 ms | 已做过两轮优化（−27%）；再往前要"引擎先按规则筛行"，属接口改动 | A 决策 / B 实现 |
 | 8 | **等保 8.1.4.5/6/8/9/10 未覆盖** | 合规矩阵 4/10 | 属工具边界外（要杀软 API / TPM / CMDB / 取证工具 / 数据分级台账），已逐条登记原因与下一步 | C |
 | 9 | **等保 8.1.4.7（数据完整性）未覆盖 —— 这是待修缺口，不是"判不了"** | `file_integrity` 有实现、也在本期范围内，但卡在两处：①基线只含系统关键文件、不含业务数据；②`extras["baseline_path"]` 未注入，配了落盘基线的站点退化成"自己跟自己比"，只能标"无法判定" | 依赖 A 补注入 + 站点把业务数据目录纳入 `baseline_paths` | A（注入）/ B（基线范围口径）|

@@ -3,9 +3,9 @@
 | 项目 | 内容 |
 |---|---|
 | 对应计划 | **M7 第 7 周 · 测试与性能**（C 牵头：覆盖率达标、CI、回归）+ **M8** 中的「测试报告」「项目复盘」 |
-| 被测对象 | `intranet-inspection-integrated-v11`（= A 的引擎 + B 的读取/规则 + C 的告警/映射/报告）|
-| 环境 | Windows 11 · Python 3.13.14 · pytest 8.x · jinja2 3.x · SQLite 3 |
-| 结论 | **1028 项通过 + 1 项 xfail（已知缺口，故意钉住）**；总覆盖率 **94%**；10 万行日志单轮 **5.4 s**；连续 5 轮堆占用 1.21 → 1.24 MB（无增长趋势）|
+| 被测对象 | `intranet-inspection-integrated-v16`（B 把 A 的 `e3ae32e` 合进 v14-A 之后的包；C 侧在此基础上又增补了一轮，见《变更记录》第 11 节）|
+| 环境 | Windows 11 · Python 3.13.14（项目内 `.venv`）· pytest 9.2.0 · jinja2 3.1.6 · SQLite 3 |
+| 结论 | **1220 项全部通过（0 失败、0 xfail）**；总覆盖率 **93%**（7285 条语句、未覆盖 494）；性能与内存见 §5 |
 
 ---
 
@@ -31,38 +31,40 @@
 
 ```
 $ PYTHONPATH=src python -m pytest -q
-1028 passed, 1 xfailed in 10.92s
+1220 passed in 18.29s          # 0 失败、0 xfail
 ```
 
 | 层 | 用例数 | 占比 |
 |---|---|---|
-| 读取与预处理（B）| 243 | 23.6% |
-| 检测规则（B）| 182 | 17.7% |
-| 引擎与状态（A）| 175 | 17.0% |
-| **告警层（C）** | **113** | **11.0%** |
-| 配置层（A）| 96 | 9.3% |
-| **合规映射（C）** | **55** | **5.3%** |
-| CLI 与端到端 | 51 | 5.0% |
-| 契约与模型 | 50 | 4.9% |
-| **报告层（C）** | **43** | **4.2%** |
-| 其他（打包 / 缓存 / 性能冒烟）| 21 | 2.0% |
-| **合计** | **1029**（含 1 条 xfail）| 100% |
+| 读取与预处理（B）| 222 | 18.2% |
+| 引擎与状态（A）| 205 | 16.8% |
+| 检测规则（B）| 189 | 15.5% |
+| 其他（打包 / 缓存 / 性能 / 基线与快照）| 121 | 9.9% |
+| **告警层（C）** | **113** | **9.3%** |
+| 配置层（A）| 113 | 9.3% |
+| CLI 与端到端 | 110 | 9.0% |
+| **报告层（C）** | **57** | **4.7%** |
+| 契约与模型 | 46 | 3.8% |
+| **合规映射（C）** | **44** | **3.6%** |
+| **合计** | **1220** | 100% |
 
 > 这张表是按**文件名**归类后统计的（`--collect-only` 输出的用例路径去重计数），
-> 不是人工点的数 —— 换一次分支重跑一遍数字就能对上，不会出现"表里写 918、实际跑出 1028"。
+> 不是人工点的数 —— 换一次分支重跑一遍数字就能对上，不会出现"表里写 918、实际跑出 1220"。
 
-C 侧三块（告警 / 合规 / 报告）合计 **211 项**，占 20.5%。比例不高是合理的：C 层代码量小，
-但每条"0 条怎么区分""抑制算不算告警""回放差一条算什么"的口径都至少有一条用例钉住。
+C 侧三块（告警 / 合规 / 报告）合计 **214 项**，占 17.5%。比例不高是合理的：C 层代码量小，
+但每条“0 条怎么区分”“抑制算不算告警”“回放多一条算不算通过”的口径都至少有一条用例钉住。
 
-### 2.1 本轮的增量用例（M7 补齐）
+### 2.1 逐轮补齐的用例（M7 → 本轮）
 
 | 文件 | 条数 | 盯的是什么 |
 |---|---|---|
 | `tests/test_cli_report_surface.py` | 10 | 终端输出、通道失败仍出报告、映射文件按名定位、映射不自洽留痕、CLI 退出码 0/2 |
 | `tests/test_compliance_defects.py` | 27 | 坏文件/坏结构/坏条款 8 种加载错误、双向校验、未覆盖三档提示、"有原因没下一步" |
+| `tests/test_cli_run_report.py` | 9 | `run --report` **引擎只跑一次**、三份报告都落盘、报告与终端同一个 `run_id`、`--notify` 真进正式模式、不带开关不碰报告层、`--notify` 与 `--dry-run` 冲突、`cli.py` 里不许有第二份实现 |
+| `tests/test_report_replay.py`（本轮 +2）| 17 | 原有 15 条盯“回放写的是当初那一轮、不重判、不投递”；本轮新增 2 条盯**「0 条」的两种含义** —— 回放不许把“没判”写成“判过、没有”，同时真机文案不许被改坏 |
 
-**为什么单独补这两组**：这两处都是"平时不执行"的分支（配置是对的、通道是通的）。
-它们一旦坏掉不会有任何表现 —— 直到现场那天。
+**为什么单独补这几组**：它们盯的都是"平时不执行"的分支（配置是对的、通道是通的、只用了默认入口）。
+一旦坏掉不会有任何表现 —— 直到现场那天。
 
 ---
 
@@ -70,39 +72,43 @@ C 侧三块（告警 / 合规 / 报告）合计 **211 项**，占 20.5%。比例
 
 ```
 $ PYTHONPATH=src python -m pytest -q --cov=intranet_inspection --cov-report=term
-TOTAL   5775 / 6141 = 94.0%
+TOTAL   7285 条语句 / 未覆盖 494 = 93%
 ```
 
-> 相对 v7 那轮（5587 / 5946 = 94.0%）分母涨了 195 行，主要来自 A 的引擎热路径优化与 B 的
-> 清单 v3（`reader/snapshot.py` 255 行、覆盖率 87% —— 拉低整体的是它，不是 C 侧）。
+> 分母从上轮的 6519 涨到 7285，来自 A 的 `engine/snapshot.py` + `engine/diff.py`、B 的 `inspect diff`（FR-8.3）
+> 与命令行入口。整体守在 93% 不是 C 侧退步（C 侧三目录 96%～99%），是新增代码里有一部分
+> **只能靠端到端**覆盖 —— `selfcheck.py` 要造一次性站点真跑六项，`diff.py` 要两轮快照才谈得上比对，
+> 单元测试测不了它们的判定语义。
 
 | 层 | 覆盖率 |
 |---|---|
-| 引擎（`engine/`）| 95.4% |
-| **告警（`alert/`）** | **96.5%** |
-| **报告（`report/`）** | **96.7%** |
-| 配置（`config/`）| 94.5% |
-| 检测规则（`checks/`）| 93.1% |
-| 预处理（`preprocess/`）| 91.9% |
-| 读取（`reader/`）| 89.9% |
-| **等保映射（`compliance/`）** | **88.7%** → 补测后 **99.5%** |
+| 引擎（`engine/`）| 94% |
+| **告警（`alert/`）** | **96%** |
+| **报告（`report/`）** | **97%** |
+| CLI 入口（`cli.py`）| 85%（分支多、异常分支靠端到端）|
+| 配置（`config/`）| 95% |
+| 检测规则（`checks/`）| 94% |
+| 预处理（`preprocess/`）| 92% |
+| 读取（`reader/`）| 89% |
+| **等保映射（`compliance/`）** | **99%** |
 
-C 侧逐文件（补测后）：
+C 侧逐文件：
 
 | 文件 | 覆盖率 | 说明 |
 |---|---|---|
 | `alert/models.py` | 100% | 分拣与计数的唯一来源 |
-| `alert/pipeline.py` | 98.4% | 剩下的 2 行是 `assert` 兜底 |
-| `alert/channels/__init__.py` | 98.3% | `channels_from_config` 的非法键分支 |
-| `alert/channels/smtp.py` | 92.3% | 未覆盖的是真实发信的网络异常分支（需要 mock socket，收益低）|
-| `alert/channels/syslog.py` | 90.4% | 同上 |
-| `alert/dedupe.py` | 95.1% | |
-| `alert/severity.py` | 97.0% | |
-| `compliance/loader.py` | 100% | 补测后 |
-| `compliance/matrix.py` | 98.9% | |
-| `report/generator.py` | 96.6% | 未覆盖的是模板缺失时的降级分支 |
-| `cli_report.py` | 99.1% | 补测前 69.0% |
-| `cli_compliance.py` | 94.9% | 补测前 83.8% |
+| `alert/pipeline.py` | 98% | 剩下的 2 行是 `assert` 兜底 |
+| `alert/channels/__init__.py` | 98% | `channels_from_config` 的非法键分支 |
+| `alert/channels/smtp.py` | 92% | 未覆盖的是真实发信的网络异常分支（需要 mock socket，收益低）|
+| `alert/channels/syslog.py` | 90% | 同上 |
+| `alert/dedupe.py` | 95% | |
+| `alert/severity.py` | 97% | |
+| `compliance/loader.py` | 100% | |
+| `compliance/matrix.py` | 99% | |
+| `report/generator.py` | 97% | 未覆盖的是模板缺失时的降级分支 |
+| `cli_report.py` | 99% | |
+| `cli_compliance.py` | 95% | |
+| `cli.py` | 85% | A 的文件，本轮为 `run --report` 新增的错误分支已覆盖；未覆盖的是 `state` / `config` 几个子命令的边角 |
 
 **没有追 100%**：剩下的是网络异常分支与 `assert` 兜底。为了把这两类凑成绿色而写的用例，
 测的是 mock 而不是行为，维护成本高于收益 —— 这一点写在交付说明里，验收时被问到可以直接答。
@@ -222,6 +228,8 @@ inspect report -c var/demo/config.yaml --dry-run
 | 10 | `jinja2` 放在 optional-dependencies | 同上 | 装完 `inspect report` 直接 `ModuleNotFoundError` | 集成版修（见 §8）|
 | 11 | 报告正文写死「离线回放请用**清单 v2**」 | 对着 B 的清单 v3 提案核文案 | 上游把清单升到 v3，这条建议就变成**错的**（照着去找一份 v2 快照） | `test_mode_hint_does_not_pin_snapshot_manifest_version`、`test_every_undetermined_hint_says_what_to_do_next` |
 | 12 | 手册与报告都说"回放差一条 INFO 是正常的"，没写**什么条件下才正常** | 实测 v11 的 v3 快照：`version=3` 但目录条目 0 条、`mode` 全 0 | 运维照"换新清单就能复核"重采一遍，还是同一条 INFO，以为工具坏了；手册那句话在 Linux+v3 的组合下反而是错的 | `test_mode_hint_says_windows_snapshot_has_no_posix_mode`、`test_windows_snapshot_mode_is_zero_so_replay_cannot_judge` |
+| 13 | 报告头没有 `run_id`，问「这份报告是哪一轮」只能看文件名时间 | 写 `run --report` 用例时想断言「终端与报告同源」，发现无处可断 | 守护模式历史报告都在盘上，文件名只精确到秒，同秒两轮重名 → 拿错报告 | `test_report_and_terminal_share_the_same_round` |
+| 14 | 回放报告写「另有 **0 条**在冷静期内被抑制」，把“没判”写成“判过、没有” | 对着 v16 实测：同一份状态，真机说“1 条告警 + 3 条抑制”，回放说“3 条告警 + 0 条抑制” | 回放报告看着比真机“干净”；更糟的是这一句在**第一轮回放**时完全看不出来（那一轮 suppressed 真是 0）| `test_replay_does_not_claim_zero_suppression_when_it_did_not_judge`、`test_fresh_report_still_says_suppressed_in_plain_words` |
 
 第 11、12 条是同一类：**上游能力变了，下游用户可见的文案没跟上**。区别在于第 11 条是"版本号钉死"，
 第 12 条更隐蔽 —— 原话在上一版是**对的**（清单只存文件，回放当然判不了），上游补了目录条目之后
@@ -253,17 +261,39 @@ inspect report -c var/demo/config.yaml --dry-run
 
 | # | 事项 | 归属 | 现状 | 影响 |
 |---|---|---|---|---|
-| 1 | 引擎不注入 `baseline_path`，`file_integrity` 恒 0 条 | A | 报告 §1.2 用「无法判定」兜住 | 8.1.4.7 数据完整性拿不到证据，覆盖数少 1 |
-| 2 | `Finding.host` 恒 `localhost` | A | 报告头、邮件标题、syslog 报文都印这个 | 多主机部署时指纹里那一维失效 |
-| 3 | `docs/contract.md` 仍是 v1.2，实现已是 v1.3 | A | C 按 v1.3 字段实现 | 被问"契约哪一版"难答 |
-| 4 | 集成包 `pyproject` 里 `jinja2` 仍在 extra | A/B | C 侧 v6 已提为主依赖 | `pip install .` 后 `inspect report` 失效 |
+| 1 | ~~引擎不注入 `baseline_path`~~ | A | **已闭环（A 2026-11-15 注入）**：靶场实测 `file_integrity` 出 3 条（改 1 / 删 1 / 增 1）| 无。8.1.4.7 仍未挂，但原因换成「基线范围没包含业务数据」，不再是"算不出来" |
+| 2 | ~~`Finding.host` 恒 `localhost`~~ | A | **已闭环（A 2026-11-15）**：靶场 14 条结论全是 `demo-host`，报告头与邮件标题同步 | 无。自检项用常量 `selfcheck-host` 钉着，谁改回默认值就红 |
+| 3 | ~~`docs/contract.md` 落后于实现~~ | A | **已闭环**：v14 包里是 v1.3，与 `models.py` 同版 | 无 |
+| 4 | ~~`jinja2` 留在 optional-dependencies~~ | A/B | **已闭环**：v14 的 `pyproject` 里是主依赖 | 无 |
 | 5 | demo 报告 `subject` 印本机绝对路径 | B | 靶场根被写进配置，checker 原样透传 | 答辩时像在扫 Windows 目录 |
 | 6 | 真实靶场未跑 | 全员 | 计划 1 小组互测 / 计划 2 借靶场（3 台 VM）| 验收环境的结论可信度 |
 | 7 | 24h 长跑 | 全员 | 只有 5 轮的缩短版 | 见 §5 说明 |
 | 8 | 聚合告警（≥5 资产合并） | C | 未做 | 单机验收不需要；多主机才需要跨主机维度 |
+| 9 | ~~回放态基线键分隔符不一致（Windows）~~ | B | **已闭环（B 2026-11-15 晚修）**：比对前两侧都过 `diff_key()`（`normpath` + 正斜杠），新增 `tests/test_checks_baseline_keys.py` 4 条，其中一条专守"归一不能把真删除吞掉" | 无。C 侧本轮在这棵树上实跑 `selfcheck` 六项全 PASS（回放 13↔13），那两条 Windows 专有的红消失 |
+| 10 | 快照缺 `run.host` 与 `unimplemented[]` | A | `engine/snapshot.py` 的 `run` 段只有 `run_id/started_at/finished_at/mode/dry_run/config_digest`；`payload_to_result()` 不还原 `unimplemented_tasks` | 两条窄口子：① 结论与抑制都为 0 的轮次，回放报告的「受检主机」回落成 `localhost`；② 有未实现规则的轮次，回放报告会少写「几项没跑」。当前 12 条规则全有 checker，第 ② 条只是潜在 |
 
-前 5 条**不是我方能单方面改的**（契约层与引擎层属 A/B），已在交付说明与项目留言里逐条报备，
-并给出"我方兜底方式"。
+### 8.1 那两条 Windows 专有的红，现在是什么状态
+
+```
+（11-15 本机）FAILED tests/test_selfcheck.py::test_full_selfcheck_passes_and_leaves_no_workdir
+（11-15 本机）FAILED tests/test_selfcheck.py::test_selfcheck_keeps_workdir_when_asked
+             回放一致: 真机 13 条 / 回放 16 条不一致；只在回放：file_integrity
+（11-18 本机）selfcheck 六项全 PASS，回放 13↔13
+```
+
+根因是**基线键的分隔符口径不一致**：`build_baseline()` 用系统原生写法（反斜杠）存键，
+而快照清单侧统一是「normpath + 正斜杠」，`diff_baseline()` 直接 `.get()` → 全部 miss →
+每个文件同时进 `added` 与 `deleted`，再被指纹去重合并成一条「已消失」。
+
+只在 Windows 上出现（Linux 两种写法同一个串），所以 Linux CI 上一直看不到这两条红 ——
+这也是为什么它挂了四轮才被人在本机撞上：**只在采集平台与回放平台不同的组合下暴露**。
+
+B 在 11-15 晚修了（比对前两侧都过 `diff_key()`，并加了 4 条守门用例，其中一条专守
+"归一不能把真删除吞掉"）。本轮在 v16 上复验：`selfcheck` 六项全 PASS、
+`acceptance.py` 六项全 PASS（回放 16↔16），**全量 1220 passed / 0 failed**。
+
+第 1~4、9 条在本轮全部闭环。剩下第 5、10 条**不在 C 侧边界**（一个在 B 的 checker 拼路径、
+一个是 A 的快照少两个字段），已逐条报备并给出修法。
 
 ---
 

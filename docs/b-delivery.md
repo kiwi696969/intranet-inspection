@@ -1610,6 +1610,227 @@ POSIX 权限位，换清单版本也没用 —— 得在目标机上采集"，�
 
 ---
 
+### 4.36 `track_source` 进协议：一件问了三次的事，根因是"提案没人回"（11-15）
+
+A 在 M4/M5 两次留言里第三次问 `track_source` 该不该进 `Reader` 协议。查下来根因不在技术：
+
+**他 11-08 就写了提案** `docs/proposals/contract-track-source.md`，状态栏写着
+「**待 B 确认**（`reader/` 与 `preprocess/` 归 B）」。我没回，他也没再收到结论，
+于是每隔一轮又在聊天里问一次。这类"文档里的待办"比聊天里的待办更容易烂尾 ——
+聊天会被新消息压下去，而状态栏会一直挂着"待确认"，两边都以为对方在推。
+
+**结论：写入协议。** 理由是它的依赖性质：
+
+| 依赖 | 该用什么 | 为什么 |
+|---|---|---|
+| `preprocess/pipeline.py` 每轮都调 `reader.track_source()` | **硬依赖 → 立协议** | 漏了就是 `AttributeError` 炸在预处理深处，报错指向"Reader 坏了"而不是"协议缺一条" |
+| 例如 `is_dir`（快照采集用） | 可选能力 → `getattr` 兜底 | 没有它也能跑，只是少记目录条目 |
+
+**已落地（四项，都不需要 A 再动手）**：
+
+| 项 | 位置 |
+|---|---|
+| 协议声明 `resolve_source` / `track_source`（含分工说明） | `context.py` §Reader |
+| `Preprocessor.iter_events` / `collect_events` 注解由 `FileReader` 改为 `Reader` | `preprocess/pipeline.py` |
+| 三个实现全满足（`FileReader` / `SnapshotReader` / `FakeReader`） | 已验证 |
+| 守门用例 5 条 | `tests/test_reader_protocol.py` |
+
+守门用例里第三条是这次真正的价值：`test_preprocessor_annotates_protocol_not_concrete_class` ——
+注解写成 `FileReader` 时，一个"只实现了部分协议"的新 Reader 能**通过类型检查**，
+然后在运行期炸在 `track_source`。这正是提案要消掉的那类错误，光加协议不修注解是修一半。
+
+**留给 A 的只剩文档**：`docs/contract.md` §三 补这两个方法的条目（代码先行，文档随后）。
+
+**本轮结果：1036 passed + 1 xfailed（938 个定义、无重名）。**
+
+---
+
+### 4.36 `track_source` 进协议：一件问了三次的事，根因是"提案没人回"（11-15）
+
+A 在 M4/M5 两次留言里第三次问 `track_source` 该不该进 `Reader` 协议。查下来根因不在技术：
+
+**他 11-08 就写了提案** `docs/proposals/contract-track-source.md`，状态栏写着
+「**待 B 确认**（`reader/` 与 `preprocess/` 归 B）」。我没回，他也没再收到结论，
+于是每隔一轮又在聊天里问一次。这类"文档里的待办"比聊天里的待办更容易烂尾 ——
+聊天会被新消息压下去，而状态栏会一直挂着"待确认"，两边都以为对方在推。
+
+**结论：写入协议。** 理由是它的依赖性质：
+
+| 依赖 | 该用什么 | 为什么 |
+|---|---|---|
+| `preprocess/pipeline.py` 每轮都调 `reader.track_source()` | **硬依赖 → 立协议** | 漏了就是 `AttributeError` 炸在预处理深处，报错指向"Reader 坏了"而不是"协议缺一条" |
+| 例如 `is_dir`（快照采集用） | 可选能力 → `getattr` 兜底 | 没有它也能跑，只是少记目录条目 |
+
+**已落地（四项，都不需要 A 再动手）**：
+
+| 项 | 位置 |
+|---|---|
+| 协议声明 `resolve_source` / `track_source`（含分工说明） | `context.py` §Reader |
+| `Preprocessor.iter_events` / `collect_events` 注解由 `FileReader` 改为 `Reader` | `preprocess/pipeline.py` |
+| 三个实现全满足（`FileReader` / `SnapshotReader` / `FakeReader`） | 已验证 |
+| 守门用例 5 条 | `tests/test_reader_protocol.py` |
+
+守门用例里第三条是这次真正的价值：`test_preprocessor_annotates_protocol_not_concrete_class` ——
+注解写成 `FileReader` 时，一个"只实现了部分协议"的新 Reader 能**通过类型检查**，
+然后在运行期炸在 `track_source`。这正是提案要消掉的那类错误，光加协议不修注解是修一半。
+
+**留给 A 的只剩文档**：`docs/contract.md` §三 补这两个方法的条目（代码先行，文档随后）。
+
+**本轮结果：1036 passed + 1 xfailed（938 个定义、无重名）。**
+
+---
+
+### 4.37 合入 A 的 v14-A：三行修复全生效，另抓出一个我自己的真 bug（11-15 夜）
+
+A 说"GitHub 没推、代码在本地 `b-v12`"，但资产库里有 `intranet-inspection-v14-A`（788 KB，18:30 打的包）。
+**这就是他 M4 收口后的树**（不含 21:16 说的 `engine/snapshot.py`），我按文件粒度合进来了。
+
+**合并策略**（不是整包覆盖）：他那侧 `engine/runner.py`、`config/schema.py`、`cli.py`、`rules/builtin.yaml`、
+`config/example.yaml`、`docs/contract.md`、两个脚本、三个测试文件 + 新增的 `selfcheck.py` /
+`build_offline.py` / `test_selfcheck.py` / `test_engine_injection.py` / `docs/m8-offline-deploy.md`；
+我这侧保留 `context.py`（协议增补）、`preprocess/pipeline.py`（注解改协议）、`docs/b-delivery.md`、
+`docs/proposals/*`。两边的 `scripts/*` 他是在我 v13 之上改的，所以直接取他的。
+
+#### 他欠的三行，全部确认生效
+
+| # | 表现 | 证据 |
+|---|---|---|
+| 1 | `is_replay` 短路 | 我那条 `xfail(strict)` 变 XPASS；他已把标记删掉、把历史写进用例 docstring |
+| 2 | `baseline_path` 注入 | demo 从 **11 条 → 14 条（10/3/1）**；`selfcheck` 第 3 项"完整性三态各 1 条" |
+| 3 | `Finding.host` 注入 | demo 16 条结论的 host 集合 = `{'demo-host'}`，不再全是 `localhost` |
+
+#### 顺手抓出一个**我自己的**真 bug
+
+合并后 `inspect selfcheck` 第 5 项「回放一致」直接红：
+
+```
+真机 13 条 / 回放 16 条不一致；只在回放：file_integrity
+```
+
+多出的 3 条是 `passwd` / `shadow` / `cron.d/backdoor` 被判成**已消失**。根因在我的 `diff_baseline`：
+
+| 侧 | 键的写法 |
+|---|---|
+| 基线（`baseline.json`，真机采集） | `C://target//etc//passwd` |
+| 回放（`SnapshotReader`，清单统一可移植写法） | `C:/target/etc/passwd` |
+
+两个字符串直接比 → 基线侧"文件消失了"（high）、当前侧"基线外新增"（medium），**两个都是假的**，
+而且方向相反、互相遮掩。修法：比较时两侧都过 `diff_key()`（`normpath` + 正斜杠），
+但**不改写基线里存的原始路径** —— 报告要显示用户当初配置的那个写法。
+
+新增 `tests/test_checks_baseline_keys.py`（4 条），重点两条：
+①反斜杠基线键 vs 正斜杠回放路径 → **零差异**（就是这次红掉的那三条）；
+②**真删除仍要报 deleted** —— 归一不能把真问题一起吞掉。
+
+修完之后：`selfcheck` 六项全 PASS（回放 13↔13），`acceptance.py` 六项全 PASS（回放 **16↔16**）。
+
+**本轮结果：1069 passed（0 xfailed，那条已知缺口已被修掉）/ 969 定义、203 条目。**
+
+---
+
+### 4.38 合入 A 的 e3ae32e（M5 收口）：schema v4 + 但**他包里丢了四件东西**（11-16）
+
+A 今早传了 `intranet-inspection-m5-final-A-e3ae32e.zip`（800940 B，md5 `9611c3df…`，220 文件，`git archive` 打的）。
+这个包确实有 v14 没有的东西：
+
+| 项 | v14 | e3ae32e |
+|---|---|---|
+| `SCHEMA_VERSION` | 2 | **4** |
+| `engine/` 模块 | 7 个，无 `snapshot.py` | 8 个，含 `snapshot.py` |
+| `run_snapshot` 出现次数 | 0 | 12 |
+| `hash_progress.inode` | 无此列 | **有**（FR-9.1 第三项判据）|
+
+所以他在 10:31 那份「schema 只能是 2」的裁定，被他 10:37 的第二条留言自己推翻了 —— 结论是
+**v14 缺 `182254f` 之后的提交**，v3/v4 不是"从未存在"，是"v14 里没有"。
+
+#### 但合并时发现他包里丢了四件东西（都是他前一版有过、这版没有的）
+
+合并后跑测试，直接红了 17 条。逐条查下来，不是我的代码问题，是**他那条分支回退了四处改动**：
+
+| 丢失项 | 症状 | 我做了什么 |
+|---|---|---|
+| `config/schema.py` 的 `targets.baseline_file` | `selfcheck` 生成的 site.yaml 报"未定义的键" | 从我的备份补回该字段 + 绝对路径校验 |
+| `runner._resolve_baseline_path()` 与 `extras["baseline_path"]` | `file_integrity` 恒 0 条；4 条 `test_engine_injection` 红 | 整段方法移植回他的 runner（含"找不到就写 warning"的口径）|
+| `_collect_findings` 里的 host 归一 | 每条结论 host 都是 `localhost`（他 8 条注入用例红） | 移植 `replace(item, host=self._host)`，保留"无条件覆盖"的理由 |
+| 增量复用分支的 `is_replay` 短路 | 回放态 `reused=True`、`iter_lines` 0 次（正是我 11-14 用 `xfail(strict)` 钉的那条） | 移植短路 + 注释 |
+
+另有一处**只在他包里才暴露**的问题：`selfcheck.py` 有 `selfcheck_command`，但 `cli.py` 没注册它，
+而他的 `test_selfcheck.py` 要调 `cli.selfcheck_command` → 两条用例红。补了一行注册。
+
+> 这条值得记：**`git archive` 打出来的是"提交里有的文件"，不是"你的工作树"**。
+> 他本地 1158 条能过，是因为工作树里有这些改动而提交里没有。以后交包要么 commit 全，要么 `git stash list` 对一遍。
+
+#### 我这侧的四处改动也保住了
+
+`context.py`（协议增补）、`preprocess/pipeline.py`（注解改协议）、`checks/baseline.py` 的 `diff_key()`
+（11-15 那个"反斜杠基线键 vs 正斜杠快照路径"的修复）、`scripts/*`（六项验收 + `--snapshot`）。
+其中 `diff_key` 是**在他新版 baseline.py 上重新落的**（他那版加了 `inode` 字段，直接覆盖会丢我的修复）。
+
+#### `inspect report` 的语义变了，验收脚本跟着改
+
+他这版让 `report` **默认回放状态库里的最近一轮快照**，`--fresh` 才现场跑。
+不带 `--fresh` 且库里没快照时，它会**明确报错并告诉你怎么办** —— 不允许"顺手跑一轮"（那会被冷静期压成 0 条）。
+所以 `scripts/acceptance.py` 的端到端项加了 `--fresh`，否则读不到统计行。
+
+**本轮结果：1191 passed（0 failed）/ 1084 定义 / 210 条目；`acceptance.py` 六项全 PASS、`inspect selfcheck` 六项全 PASS。**
+
+---
+
+### 4.39 补上 FR-8.3：两次快照差异对比（`inspect diff`）（11-17）
+
+A 的 M5 交付说明里写着「两份快照的差异对比（FR-8.3，P2）—— 没做，数据结构已就绪，待排期」。
+数据形状确实已经够了，缺的是**分拣规则**。这轮补上了：`engine/diff.py` + `cli_diff.py` + 18 条用例。
+
+#### 为什么不是"十行代码"的事
+
+按指纹对齐、数出"新增 / 消失"，十行确实够了。但有三类情况会让输出**看起来像结论、其实是噪声**：
+
+| 情况 | 天真实现的输出 | 真相 |
+|---|---|---|
+| 两轮 `fingerprint_algo` 不同 | 旧的全消失 + 新的全新增 | 只是换了算法，系统没变 |
+| 上一轮有、本轮该规则 `timeout`/`blocked` | 「消失（已修复）」 | 没跑 ≠ 没问题 |
+| 上一轮有、本轮日志源 `missing` | 同上 | 规则跑完了，但读的是空日志 |
+
+前两类是**漏报级**的错：运维看到"已修复 3 条"就不会去查，而实际是没跑到。
+
+所以做成**五态**：新增 / 消失（确认修复）/ 等级变化 / **未判定** / 不变，硬规矩是
+**"未判定"永远不计入"消失"** —— 与报告层"抑制 11 + 未判定 2"同一个口径。
+
+#### 三个实现决定
+
+| 决定 | 理由 |
+|---|---|
+| 只读 `run_snapshot`，**绝不重跑** | 重跑会拿到新 `run_id`、新时间戳，还会被冷静期压掉大半 —— 那时比的是"两次运行的时间差"，不是"两份快照的事实差" |
+| `findings` 与 `suppressed` **合并**看 | 一条问题从"要发"变成"冷静期内"是状态变化，不是问题消失。只读 `findings` 会把它算成"已修复" |
+| 不可比时**退出码 2**、明细为空 | 0 留给"有可比结果（哪怕没差异）"，2 表示"没法比"。CI 里能区分这两件事 |
+
+#### 实测：最能说明价值的一格
+
+同一份靶场连跑两轮，`inspect report` 的数字是 **14 条 → 0 条**（第二轮全进冷静期）。光看这个，很容易
+以为问题解决了。`inspect diff` 的输出是：
+
+```
+新增 0 / 消失 0 / 等级变化 0 / 未判定 0 / 不变 16（用 --all 列出）
+```
+
+**一条都没少。** 这正是差异对比该干的事 —— 它比的是"问题集合"，不是"发送次数"。
+
+#### 用例与命令
+
+```
+inspect diff                        # 最近两轮
+inspect diff --from <id> --to <id>  # 指定两轮（给反了会按时间自动纠正）
+inspect diff --json -o diff.json    # 机器读
+inspect diff --all                  # 连"不变"也列出来
+```
+
+18 条用例（`tests/test_engine_diff.py` 12 + `tests/test_cli_diff.py` 6），核心四组：
+算法不同→不可比、任务超时→未判定而非修复、数据源缺失→未判定、`--from/--to` 给反了仍按时间排。
+
+**本轮结果：1209 passed / 1102 定义 / 214 条目；六项验收全 PASS（14 条 10/3/1、回放 16↔16）。**
+
+---
+
 ## 五、需要其他成员确认的点
 
 | 编号 | 事项 | 找谁 | 我的建议 |

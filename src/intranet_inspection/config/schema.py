@@ -183,7 +183,22 @@ class TargetsConfig(_Section):
     #: 留空即 ``localhost``；多目标归集到同一状态库时要填，否则断点会串台。
     host: str = ""
     baseline_paths: list[str] = Field(default_factory=list)
+    #: 落盘基线文件（`inspect baseline accept` 写出来的那份）。
+    #:
+    #: **留空 = 按 `var/baseline/baseline.json` 探测**。显式配置的价值是确定性：探测不到时
+    #: `file_integrity` 会退化成"自己跟自己比"、恒 0 条，而 0 条与"文件都没变"在报告上
+    #: 完全同形。演示靶场、测试环境这类"基线不在默认位置"的场景必须能指定。
+    baseline_file: str = ""
     whitelist: list[str] = Field(default_factory=list)
+
+    @field_validator("baseline_file")
+    @classmethod
+    def _check_baseline_file(cls, value: str) -> str:
+        """基线文件也要求绝对路径，理由同 ``baseline_paths``：相对路径的基准是配置目录还是
+        CWD，会在"`accept` 写"和"`run` 读"之间分叉。"""
+        if value and not _is_absolute_path(value):
+            raise ValueError(f"路径 {value!r} 必须是绝对路径")
+        return value
 
     @field_validator("baseline_paths", "whitelist")
     @classmethod

@@ -1325,3 +1325,238 @@ mode: 全是 0
 
 `extras["baseline_path"]` 注入、`Finding.host` 注入、`docs/contract.md` 停在 v1.2。
 这三条从 11-13 提到现在没动过，B 21:52 那条也确认了。
+
+---
+
+## 十九、2026-11-15 21:50 增量（重基线到 A 的 v14-A：run/report 收敛 + run_id 进报告 + 手册两处）
+
+这轮做四件事：把工作树重基线到 A 的 `v14-A`、落地 A 拍板的 `run --report/--notify` 收敛、
+把 `run_id` 接进报告头、按 A 与 B 的要求改手册两处。**另外核出一条 B 侧的真缺陷**
+（Windows 上回放与真机对不上），细节在 19.5，已报 B。
+
+### 19.1 重基线：C 侧三目录零差异
+
+```
+$ md5sum intranet-inspection-v14-A.zip
+719f59953d449d37b29e06a345ebf71f        788445 B / 200 条目（与 A 报的一致）
+$ diff -rq 我的树/src/intranet_inspection/{alert,report,compliance}  v14-A/...
+（零输出）
+$ PYTHONPATH=src python -m pytest tests -q
+1058 passed, 2 failed（失败项见 19.5，属 B 的 baseline 键口径，Windows 专有）
+```
+
+`sc` 侧代码与 A 的包逐字节相同，说明前两轮的补丁都被原样带上了。
+
+顺带记一件环境事：这台机器的 Python 从 3.13.14 变成了 3.13.12 且第三方包全丢（`pip list` 只剩 pip），
+所以在项目目录下重建了 `.venv`（E 盘，`pytest 9.2.0 / jinja2 3.1.6 / pydantic 2.14.3`）。
+这不是项目问题，但换机器复现时要知道：**`python -m pytest` 会真的报 `No module named pytest`**。
+
+### 19.2 `run --report` / `--notify`：一条命令做完，且只有一份实现
+
+A 在 18:15 拍板由 C 改 `cli.py`，硬要求是**复用 `cli_report.run_report()`**、不许另写一版。
+
+| 命令 | 行为 |
+|---|---|
+| `inspect run -c cfg.yaml` | 老路径，一行没变：出文本、不出报告、不碰报告层 |
+| `inspect run -c cfg.yaml --report` | 同一次巡检顺带落盘 md/html，**影子模式**（不投递） |
+| `inspect run -c cfg.yaml --report --notify` | 落盘 + 真投递 |
+| `inspect run -c cfg.yaml --notify` | `--notify` 隐含 `--report` |
+| `--notify` + `--dry-run` | 报错退出（2）：两个参数意图相反，不静默取一个 |
+
+实现上只有一处新增函数 `_run_with_report()`，它做三件事：调 `run_report()`、打印、定退出码。
+为了让它能打印"本轮告警"明细又不重跑引擎，`ReportOutcome` 加了一个字段 `result`（这一轮的 `RunResult`）。
+**为什么要这个字段**：若为了打印明细让 `run` 自己再跑一遍引擎，两次 `run_id`、时间戳、告警条数都不同
+（第二轮起冷静期还会把告警压成 0），终端和报告就没法对上了 —— 而"对不上"正是这次收敛要消灭的东西。
+
+新增 `tests/test_cli_run_report.py`（9 条），其中三条是这类改动真正需要的：
+
+1. `test_report_flag_goes_through_run_report_once` —— 断言 `run_report` **只被调一次**；
+2. `test_plain_run_never_touches_report_layer` —— 不带开关时报告层必须一步都不走（回归防线）；
+3. `test_cli_does_not_carry_a_second_report_implementation` —— 结构性断言：`cli.py` 里不许出现
+   `write_reports(` / `bundle_from_result(` / `build_matrix(` / `AlertPipeline(`。这类"以后有人顺手写一遍"
+   的改动不会让任何行为用例变红，只会在装完之后或某轮配了通道时才出问题。
+
+### 19.3 `run_id` 进报告头（第 13 号缺陷）
+
+写用例时发现：**报告头根本没有 `run_id`**。守护模式里历史报告都留在盘上，问"手上这份是哪一轮"
+只能看文件名时间，而文件名只精确到秒 —— 同一秒两轮就重名。
+
+链路补了四处（都在 C 侧）：`AlertBundle.run_id` 字段 → `pipeline.run(run_id=…)` →
+`bundle_from_result` 从 `RunResult.run_id` 带出 → 两个模板各加一行「报告轮次」。
+
+守门用例 `test_report_outcome_carries_the_run_result` 的判据不是"条数相等"（C 侧去重会让报告比引擎少几条），
+而是 **报告正文里能读到这一轮的 `run_id`** —— 两处同源才谈得上"对得上"。
+
+### 19.4 手册两处（按 A 与 B 的要求）
+
+**§7.8 重写**是这轮最要紧的一处。A 在 18:15 指出：真机 14 / 回放 15，多出来的那条**不是平台差异，
+是采集范围没覆盖到被扫的根**。我原来把两种"多一条"混成了一句"回放多一条 INFO 是正常的"，
+那样写在验收时站不住 —— 验收要求逐条指纹一致，属于采集范围的那条就**不算通过**。现在拆成两栏：
+
+| 现象 | 来源 | 能不能消 | 怎么分辨 |
+|---|---|---|---|
+| 回放多一条「N 个扫描根 … 未判定」 | 采集范围不够（配置只写了文件，规则扫的是目录） | **能且必须消** —— 配置里补上那个目录 | 「只在回放」出现、真机侧该规则有结论 |
+| 回放多一条「权限位不可信」 | 平台差异（Windows 无 POSIX 权限位） | 消不掉，只能换 Linux 采集 | 真机侧同样进 §0.5 |
+
+**新增 §2.3 与 §7.9**：A 的离线包要求 `glibc ≥ 2.38`（构建机 Ubuntu 24.04）。
+CentOS 7 = 2.17 / RHEL 8 = 2.28 / Ubuntu 20.04 = 2.31 都起不来，报 `GLIBC_2.34 not found`。
+手册给了 `ldd --version | head -1` 的检查办法与对照表，并写明**只能换最老的发行版重新构建**，
+冻结产物不能跨 glibc 通用。§7.9 专门写这个症状，免得现场以为是包损坏。
+
+### 19.5 🔴 核出一条 B 侧真缺陷：Windows 上回放把每个基线文件都报成「已消失」
+
+`tests/test_selfcheck.py` 那两条失败挖下去不是环境问题，是**基线键的分隔符口径不一致**：
+
+```
+真机（FileReader）：collect_paths 的键 = 系统原生形式  E:/.../target/etc/passwd
+回放（SnapshotReader）：键 = 正斜杠                E:/.../target/etc/passwd
+```
+
+`diff_baseline()` 拿 `baseline.entries.get(path)` 比对，两边写法不一致 → **全部 miss**：
+
+```
+$ 回放态跑 diff_baseline
+added  : ['target/etc/cron.d/backdoor', 'target/etc/cron.d/evil2', 'target/etc/passwd', 'target/etc/shadow', 'target/etc/ssh/sshd_config']
+deleted: ['E://...//cron.d//backdoor', 'E://...//crontab', 'E://...//passwd', 'E://...//shadow', 'E://...//sshd_config']
+```
+
+**同一个文件同时进 `added` 和 `deleted`**。而 `findings_for()` 的 `_dedupe()` 按指纹去重 —— 两条的
+`subject` 经 `posix_path()` 后完全相同，于是合并成一条，最终报告成「5 条已消失」（真机是 1 改 + 1 删 + 1 增）。
+**去重把这个缺陷伪装成了一条合理结论**，这就是它能活到现在的原因。
+
+为什么会这样：B 在 11-14 把 `_norm()` 升级成「normpath + 正斜杠」（为了跨平台回放），
+但 `build_baseline()` 写基线时用的是系统原生分隔符，**两侧从此不同源**。Windows 是唯一受害者
+（Linux 上两种写法同一个串），所以 A 那边 Linux 上 1060 passed 完全看不到。
+
+修法在 B 的 `checks/baseline.py`，比对时把两侧都归一（不要求改已存在的基线文件）：
+
+```python
+def _key(p: str) -> str:
+    return os.path.normpath(p).replace("\\", "/")
+
+baseline_by_key = {_key(p): e for p, e in baseline.entries.items()}
+```
+
+然后用 `_key(path)` 查 `baseline_by_key`。我已把这段贴给 B，**没有动他的文件**。
+
+### 19.6 这轮的改动清单
+
+| 文件 | 改动 |
+|---|---|
+| `src/intranet_inspection/cli.py` | `run` 新增 `--report/--notify/-o/--keep`；新增 `_run_with_report()`；冲突参数挡在解析阶段 |
+| `src/intranet_inspection/cli_report.py` | `ReportOutcome.result` 字段（给终端打印用，避免重跑引擎） |
+| `src/intranet_inspection/alert/models.py` | `AlertBundle.run_id` |
+| `src/intranet_inspection/alert/pipeline.py` | `run(run_id=…)`；`bundle_from_result` 带出 `RunResult.run_id` |
+| `src/intranet_inspection/report/generator.py` + 两个模板 | 报告头新增「报告轮次」 |
+| `src/intranet_inspection/compliance/matrix.py` | 8.1.4.7 的未覆盖理由改准：采集侧阻塞已由 A 解除，现在是「范围没选到业务数据」 |
+| `tests/test_cli_run_report.py` | 新增 9 条 |
+| `docs/c-manual.md` | §2.3 离线包 + glibc；§4.1 命令表；§5 报告轮次；§7.8 重写；§7.9 新增 |
+| `docs/c-test-report.md` | §2/§3 按本轮重算；台账第 13 条；§8 补 selfcheck 两条红 |
+| `docs/c-changes-20261113.md` | 第 10 节（v1.8） |
+| 本文件 | 本节 |
+
+用例数：`1028 + 1 xfailed` → **`1067 passed`（1069 定义，2 条红见 19.5）**；总覆盖率 **93%**（6519 行，缺 432）。
+
+---
+
+## 二十、2026-11-18 增量（重基线到 integrated-v16：接上快照回放）
+
+### 20.1 包的来历与核对
+
+| 项 | 值 |
+|---|---|
+| 包名 | `intranet-inspection-integrated-v16.zip`（`acnWuxuAYarV`）|
+| 大小 / 条目 / md5 | 876310 B / 214 / `29f59b06fff12422350c9bea3101df0a`（与 B 报的一致，回读也一致）|
+| 构成 | B 把 A 的 `e3ae32e`（M5 快照 + `inspect diff`）合进 `v14-A`，再补了自己那 4 处回退项 |
+| 我这边的空树基线 | **1209 passed / 0 failed**（Windows）|
+
+⚠️ 一个比对上的坑值得记下来：v16 里是 **LF** 行尾，我上一棵树是 **CRLF**，`diff -rq` 会把
+每个文件都报成不同。判断"某目录是否被上游改过"必须**先归一化行尾再比**，否则会得出
+"C 侧三目录全被动过"的假结论，然后开始一场没有必要的合并。
+
+### 20.2 这轮的主线：把上一轮的接线换到新结构上
+
+上一轮我在 v14-A 上做 `run --report`，实现是"调 `cli_report.run_report()`"。
+到 v16 这行必须换 —— **`run_report()` 在 v16 里是"现场跑一轮"的入口，调它等于引擎跑两遍**。
+
+A 这轮把 `cli_report` 拆成了 `run_report` / `report_from_snapshot` / `_render` 三段。
+拆完之后正确的接法是调 `_render`，我加了一个薄壳：
+
+```python
+def report_from_result(loaded, result, *, out_dir=None, keep=None, host=None, ...):
+    """用已经跑完的那一轮出报告（inspect run --report）。"""
+    return _render(loaded, result, ..., replay=False)
+```
+
+这件事的意义不在于少写几行：**上一轮那个"复用 `run_report`"的要求，在旧结构下和"引擎只跑一次"
+是互斥的**。当时我只能二选一，选了"复用"就必须接受多跑一遍（我再靠 `ReportOutcome.result`
+把终端补上，属于绕过去）。结构拆对了，两个要求同时成立。
+
+### 20.3 18 号缺陷：回放报告把「没判」写成「判过了、0 条」
+
+**症状**（同一份状态，两份报告）：
+
+```
+真机 --fresh ：告警 1 条（info 1） + 抑制 3 条（冷静期内）
+回放（默认）  ：告警 3 条（high 1 / medium 1 / info 1） + 「另有 0 条在冷静期内被抑制」
+```
+
+回放"告警变多"是对的（它不重判告警层冷静期，那 3 条回到 alerts 里）；错的是后面那半句 ——
+**没判不等于判过没有**。而且这句在"回放第一轮"时看不出问题（那一轮 suppressed 真是 0），
+只在回放第二轮才露馅，所以没有任何一条既有用例会红。
+
+**修法**：把"判过没有"变成数据，而不是改文案。
+
+| 层 | 改动 |
+|---|---|
+| `AlertBundle` | 新增 `replay: bool`，一句话说明它存在的理由 |
+| `AlertPipeline.run()` / `bundle_from_result()` | 透传 `replay` |
+| `cli_report._render()` | `bundle_from_result(result, pipeline=pipeline, replay=replay)` |
+| `generator` | `meta.replay`（模板与 JSON 都能读到）|
+| md / html 模板 | 0 节、第 4 节各分两支：回放写「N 条被**引擎冷静期**压住…告警层冷静期未重判」，真机文案一字不改 |
+| `print_outcome()` | 回放态第三行：「引擎压住 N 条；告警层冷静期未重判（回放不碰 alert_state）」|
+
+为什么分两支而不是统一改成"未重判"：真机跑到这里确实是"判过了、0 条"，直说「被抑制」才是准的。
+拿一个模糊换掉一个假的清楚，等于把问题从"说错话"改成"说不出话"。
+
+### 20.4 手册新增 §7.10：两个抑制来源
+
+抑制有两个来源，回放只覆盖前一个：
+
+| 来源 | 谁判的 | 回放时 |
+|---|---|---|
+| **引擎冷静期** | 引擎跑那一轮判，随快照存下来 | **是事实**，照实写「N 条被引擎冷静期压住」|
+| **告警层冷静期** | 报告层拿 `alert_state.json` 判 | **不判**，回放不碰执行机的提醒状态库 |
+
+给现场的一句话写在手册里：**回放报告的「告警 N 条」是"那一轮有几条结论"，不是"现在有几条该处理"**。
+
+### 20.5 与 B 的口径对齐（他 11-17 问的两件）
+
+**① `inspect diff` 与报告是不是同一批问题。** 是，而且现在两边都能自证：他那个例子里
+`report` 写「14 条 → 0 条（抑制 14）」，`diff` 写「不变 16」——**16 = 14 + 2 条 info**，
+同一批问题在两种切法下的两个数。本轮之后回放报告会把"引擎压住的 14"和"告警层未重判"分开写，
+第三个数字（只算该处理的）也不会再被误读成"问题消失了"。
+
+**② `report --run <id>` 要不要跟 `diff --from/--to` 统一命名。** 我同意不改，理由与他一致：
+`--run` 是"回放哪一轮"（单数），`--from/--to` 是"比哪两轮"（一对），统一了反而看不出差别。
+另外补一个我这边的约束：`report --run` 在 v16 里已经实现且手册里写了，改名的收益抵不上让已经
+背下命令的人重新学一遍。
+
+### 20.6 这轮的改动清单
+
+| 文件 | 改动 |
+|---|---|
+| `src/intranet_inspection/cli.py` | `run` 新增 `--report/--notify/-o/--keep`；`_emit_report()`；`--notify` 与 `--dry-run` 冲突挡在解析阶段 |
+| `src/intranet_inspection/cli_report.py` | 新增 `report_from_result()`；`ReportOutcome.result`；`print_outcome` 回放态多一行 |
+| `src/intranet_inspection/alert/models.py` | `AlertBundle.run_id`、`AlertBundle.replay` |
+| `src/intranet_inspection/alert/pipeline.py` | `run(run_id=…, replay=…)`、`bundle_from_result(…, replay=…)` |
+| `src/intranet_inspection/report/generator.py` | `meta.run_id`、`meta.replay`；`render_json` 的 meta 也带 `run_id` |
+| `report/templates/report.{md,html}.j2` | 「报告轮次」一行；0 节与第 4 节按 `meta.replay` 分两支 |
+| `tests/test_cli_run_report.py` | 重写 9 条（判据从"调了 run_report"改成"引擎只跑一次"）|
+| `tests/test_report_replay.py` | +2 条（18 号缺陷正反两面）|
+| `docs/c-manual.md` | §4.1 重写、§7.8.1 修过时命令、§7.10 新增、适用版本改 v16 |
+| `docs/c-test-report.md` | 数字全部按 v16 重算；台账 +14 号；§8 第 9 条标已闭环、+10 条；§8.1 重写 |
+| `docs/c-changes-20261113.md` | 第 11 节 |
+| 本文件 | 本节 |
+
+用例数：**`1220 passed / 0 failed`**（空树 1209 + 本轮 11）；总覆盖率 **93%**（7285 行，缺 494）。

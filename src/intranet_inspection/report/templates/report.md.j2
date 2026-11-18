@@ -3,6 +3,7 @@
 | 项目 | 内容 |
 |---|---|
 | 受检主机 | {{ meta.host }} |
+| 报告轮次 | `{{ meta.run_id }}` |
 | 运行平台 | {{ meta.platform }} |
 | 平台口径 | {{ meta.platform_note }} |
 | 生成时间 | {{ meta.generated_at }} |
@@ -16,7 +17,11 @@
 
 ## 0. 结论摘要
 
+{% if meta.replay %}
+- **告警**：高 {{ meta.counts['高'] }} 条、中 {{ meta.counts['中'] }} 条、低 {{ meta.counts['低'] }} 条、信息 {{ meta.counts['信息'] }} 条；另有 {{ meta.suppressed }} 条被**引擎冷静期**压住（那一轮的事实，见第 4 节）。**告警层冷静期未重判** —— 回放不碰 `alert_state.json`，所以"这一轮实发时是否会被提醒状态库压住"本报告不判断。
+{% else %}
 - **告警**：高 {{ meta.counts['高'] }} 条、中 {{ meta.counts['中'] }} 条、低 {{ meta.counts['低'] }} 条、信息 {{ meta.counts['信息'] }} 条；另有 {{ meta.suppressed }} 条在冷静期内被抑制（详见第 4 节，**抑制不等于没发生**）。
+{% endif %}
 {% if meta.total == 0 and meta.suppressed %}
 - ⚠️ **本轮没有新增告警，但 {{ meta.suppressed }} 个问题仍在**（全部处于冷静期内，见第 4 节）。冷静期只负责"不重复通知"，不负责"修复"—— 把这一轮读成「已处理」是错的。
 {% endif %}{% if not meta.conclusion_complete %}
@@ -181,7 +186,9 @@
 {% endif %}
 ## 4. 被抑制的告警
 
-{{ meta.suppressed }} 条。抑制的原因是"同一问题在冷静期内重复出现"，**不是没有发生**。
+{% if meta.replay %}本报告由**快照回放**生成：{{ meta.suppressed }} 条由**引擎冷静期**压住，这是那一轮的事实；**告警层冷静期未重判** —— 回放不碰 `alert_state.json`，所以提醒状态库会不会再压住几条，这份报告不判断。
+{% else %}{{ meta.suppressed }} 条。抑制的原因是"同一问题在冷静期内重复出现"，**不是没有发生**。
+{% endif %}
 
 {% if suppressed %}
 | 规则 | 问题 | 对象 | 等级 | 原因 | 累计次数 |

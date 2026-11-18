@@ -354,12 +354,18 @@ def build_context(
     return {
         "meta": {
             "host": host,
+            # 报告文件名只到秒，同秒两轮会重名。这个 id 是终端与报告"同一次运行"的锚点，
+            # 缺了它，守护模式里看到两份 5 分钟前的报告分不清谁是谁。
+            "run_id": bundle.run_id or "-",
             "generated_at": _fmt(bundle.generated_at),
             "tool_version": tool_version,
             "dry_run": bundle.dry_run,
             "mode": "影子模式（只记录不发送）" if bundle.dry_run else "正式模式",
             "total": bundle.total,
             "suppressed": bundle.suppressed_count,
+            # 回放态下 ``suppressed`` 恒为 0，但这个 0 的意思是"没判"而不是"没抑制"。
+            # 模板靠这个标记把两者分开写 —— 少一个 if，报告就会印一句假话。
+            "replay": bundle.replay,
             "counts": {severity_label(level): counts[level.value] for level in SEVERITY_ORDER},
             "rule_count": len(bundle.rule_ids()),
             "delivery_errors": list(bundle.delivery_errors),
@@ -477,6 +483,7 @@ def render_json(bundle: AlertBundle, context: Mapping[str, Any]) -> str:
         "meta": {
             "tool_version": meta.get("tool_version", ""),
             "host": meta.get("host", ""),
+            "run_id": meta.get("run_id", ""),
             "generated_at": bundle.generated_at.isoformat(),
             "platform": meta.get("platform", ""),
             "dry_run": bundle.dry_run,

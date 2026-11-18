@@ -51,6 +51,24 @@ class Reader(Protocol):
 
     def glob(self, pattern: str) -> list[str]: ...
 
+    # ---- 日志源（契约 v1.5 增补；`docs/proposals/contract-track-source.md` 的落地）
+    #
+    # 这两个方法原来是"靠鸭子类型巧合维持的依赖"：`preprocess/pipeline.py` 直接
+    # `reader.track_source(source)`，而协议里没有它。任何新写的 Reader（含测试替身）
+    # 只要漏了，就是 AttributeError 炸在预处理深处 —— 报错看起来像"这个 Reader 坏了"，
+    # 不像"协议缺一条"。B 于 2026-11-15 确认写入。
+    def resolve_source(self, source: "LogSource") -> "SourceCoverage":
+        """解析逻辑源 → 实际路径与覆盖状态（不读内容，不改计数）。"""
+        ...
+
+    def track_source(self, source: "LogSource") -> "SourceCoverage":
+        """解析并把覆盖情况记入本轮 ``coverage``。
+
+        与 ``resolve_source`` 的分工：预处理流水线要"先解析、再决定怎么读"
+        （例如 W3C 要先读头部），所以解析这一步必须能单独暴露。
+        """
+        ...
+
 
 @dataclass
 class Context:

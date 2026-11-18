@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import fnmatch
 import hashlib
+import os
 import inspect
 import json
 from dataclasses import dataclass, field
@@ -156,6 +157,19 @@ def hash_file(reader: FileReader, path: str, *, algorithm: str = "sha256") -> Ba
 #: mtime 比较容差（秒）。REAL 存 double 往返无损，但不同文件系统的时间戳精度
 #: 不同，留一点余量，否则断点会永远命中不了。
 _MTIME_TOLERANCE = 1e-6
+
+
+def diff_key(path: object) -> str:
+    """比较用的路径键：**正斜杠 + normpath**。
+
+    基线在真机上建（Windows 上键是 `C:////etc////passwd`），快照回放的 Reader 返回清单里的
+    写法（`C:/etc/passwd`）。直接用原始字符串比，同一份文件会同时被判成"基线里已消失"
+    与"基线外新增"—— 2026-11-15 `inspect selfcheck` 的「回放一致」项因此红过
+    （真机 13 条 / 回放 16 条，多出的 3 条全是这种假删除）。
+
+    只用于**比对**，不改写基线里存的原始路径：报告要显示用户当初配置的那个写法。
+    """
+    return os.path.normpath(str(path)).replace("\\", "/")
 
 
 def _unchanged_since(
@@ -354,11 +368,16 @@ def diff_baseline(
         current[path] = entry
         _progress_put(progress, path, entry, with_inode=with_inode)
 
+    # 基线键可能是真机写法（反斜杠），当前键可能是清单写法（正斜杠）—— 两边都归一后再比。
+    baseline_index: dict[str, BaselineEntry] = {}
+    for raw, entry in baseline.entries.items():
+        baseline_index.setdefault(diff_key(raw), entry)
+
     result = DiffResult()
     for path, entry in current.items():
         if is_whitelisted(path, whitelist):
             continue
-        old = baseline.entries.get(path)
+        old = baseline.entries.get(path) or baseline_index.get(diff_key(path))
         if old is None:
             result.added.append((path, entry.digest))
         elif old.digest != entry.digest:
@@ -371,8 +390,11 @@ def diff_baseline(
         ):
             result.touched.append((path, old.mtime, entry.mtime))
 
+    current_keys = {diff_key(item) for item in current}
     for path, entry in baseline.entries.items():
-        if path in current or is_whitelisted(path, whitelist):
+        if path in current or diff_key(path) in current_keys:
+            continue
+        if is_whitelisted(path, whitelist):
             continue
         result.deleted.append((path, entry.digest))
 

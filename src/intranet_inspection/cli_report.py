@@ -90,6 +90,10 @@ class ReportOutcome:
     #: 这份报告写的是哪一轮
     run_id: str = ""
     finished_at: str = ""
+    #: 这一轮的引擎结果（``RunResult``）。只给 ``inspect run --report`` 用：
+    #: 它要在终端打印"本轮告警"明细，而明细只存在于 ``RunResult.findings`` 里。
+    #: 不给这个字段，``run --report`` 就只能再跑一次引擎——那正是要消灭的事。
+    result: Optional[object] = None
 
 
 def _compliance_path(rules_files: list[str], fallback: Path) -> Path:
@@ -165,6 +169,36 @@ def report_from_snapshot(
         host=host,
         fallback_compliance=fallback_compliance,
         replay=True,
+    )
+
+
+def report_from_result(
+    loaded: LoadedConfig,
+    result: Any,
+    *,
+    out_dir: Optional[str] = None,
+    keep: Optional[int] = None,
+    host: Optional[str] = None,
+    fallback_compliance: Path = Path("rules/compliance.yaml"),
+) -> ReportOutcome:
+    """用**已经跑完**的那一轮出报告（``inspect run --report``）。
+
+    与 :func:`run_report` 的差别只有一处：不再构造 ``InspectionEngine``。
+    进了 :func:`_render` 之后完全同路 —— 模板、通道、合规矩阵、保留策略
+    都是同一份代码，所以"终端看到的那一轮"和"报告写的那一轮"必然是同一轮。
+
+    为什么不能直接调 :func:`run_report`：那会**再跑一次引擎**。两次运行的
+    ``run_id``、耗时、冷静期状态都不同，报告和终端就对不上了 —— 而"两个来源
+    各说一套"正是这一层反复要消灭的东西。
+    """
+    return _render(
+        loaded,
+        result,
+        out_dir=out_dir,
+        keep=keep,
+        host=host,
+        fallback_compliance=fallback_compliance,
+        replay=False,
     )
 
 
@@ -247,7 +281,7 @@ def _render(
             compliance=cmap,
             enabled_rule_ids=enabled or None,
         )
-    bundle = bundle_from_result(result, pipeline=pipeline)
+    bundle = bundle_from_result(result, pipeline=pipeline, replay=replay)
 
     finished_at = getattr(result, "finished_at", None)
     # 存"本地时间的人读格式"而不是 ISO：这个字段只用于展示（终端与报告头），
@@ -316,6 +350,7 @@ def _render(
     outcome.clauses = matrix.total
     outcome.conclusion_complete = bundle.conclusion_complete
     outcome.exit_code = result.exit_code
+    outcome.result = result
     return outcome
 
 
@@ -343,7 +378,15 @@ def print_outcome(outcome: ReportOutcome, *, title: str = "报告已生成") -> 
         when = outcome.finished_at or "时间未记录"
         table.add_row("来源", f"快照回放 {outcome.run_id}（{when}）")
     table.add_row("告警", f"{outcome.total} 条" + _by_severity(outcome.counts))
-    if outcome.suppressed:
+    if replay:
+        # 回放不重判告警层冷静期，所以上面那个数字是"这一轮有几条结论"，
+        # 不是"现在该发几条"。但 ``suppressed`` 里**引擎冷静期压住的那部分是真的**
+        # （快照带着），两个数都要说，读者才知道少的是哪一块。
+        table.add_row(
+            "冷静期",
+            f"引擎压住 {outcome.suppressed} 条；告警层冷静期未重判（回放不碰 alert_state）",
+        )
+    elif outcome.suppressed:
         # 「告警 0 条」在终端上会被读成「没问题」，而实际是「没重复通知」。
         # 这一行必须紧跟在告警数下面，不能只在报告文件里写。
         table.add_row("抑制", f"{outcome.suppressed} 条（冷静期内，问题仍在）")
