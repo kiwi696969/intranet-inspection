@@ -161,3 +161,26 @@ JSON 的结构只有三层：`meta`（哪一轮、什么配置）/ `extra`（回
    `_render`（共用尾部）。你的告警流水线与矩阵调用一行没改，只是从 `_render` 里调。
 3. `AlertPipeline` 的 `channels` 现在由调用方投递，pipeline 里一律留空 ——
    如果你有别处依赖 "pipeline 自己投递"，告诉我，那边要一起改。
+
+---
+
+## 九、补记（2026-11-18，契约 v1.6 之后）
+
+§七 那三个"待确认"已经全部有结论，逐条记在这里，免得后人照着旧文档去找人：
+
+1. **`track_source` 进 `Reader` 协议** —— B 于 11-15 确认收录，`context.py` 里已有
+   `resolve_source` / `track_source`，并补了 `tests/test_reader_protocol.py`。
+   契约 §三 同步写进去了。
+2. **快照 payload 能不能当 FR-8.3 的输入** —— 能。B 的 `engine/diff.py` 就是直接读
+   `run_snapshot` 的，`inspect diff` 已可用。**但有一条硬约束**（契约 §5.13）：
+   对齐必须按 `fingerprint`，不能按证据内容；`tasks[].status` 必须参与对比。
+3. **`AlertPipeline.channels` 由调用方投递** —— C 确认无别处依赖，并且她顺势把
+   「回放时不许写『0 条被抑制』」做成了 `AlertBundle.replay` 一等字段（见 §5.14）。
+   我原来用 `extra["snapshot_replay"]` 传字符串的做法已被取代 —— **她那版是对的**：
+   同一个 `0` 有"真没抑制 / 没读到 / 没判"三种含义，模板不该靠解析字符串来区分。
+
+另外补上 §5.1 漏掉的一条：**`inspect run --report`**（C 的 11-18 补丁）解决了
+本文件开头那个"只能二选一"的困境 —— 现在"跑一轮 + 出报告"是同一次运行，
+终端里的数字与报告里的数字必然一致。`report` 仍然只负责回放，两者不重叠。
+
+细节见 `docs/a-merge-v16.md`。

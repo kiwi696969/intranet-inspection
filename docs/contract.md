@@ -1,4 +1,4 @@
-# 接口契约 v1.5
+# 接口契约 v1.6
 
 
 > 冻结日期：第 1 周（2026-11-10）
@@ -17,6 +17,12 @@
 >   从「现场跑一轮再出报告」改为「回放最近一轮快照」，现场跑改成 `--fresh`。
 >   配置键只加不改，旧配置文件可直接用；`report` 的语义变化是有意的（见 §5.10.3），
 >   依赖旧行为的脚本需加 `--fresh`。
+> - **v1.6** 向后兼容增补（三方成果合成一条主干后补齐记录）：
+>   ① `Reader` 协议正式收录 `resolve_source` / `track_source`（原来靠鸭子类型，见 §三）；
+>   ② 新增 §5.11 `targets.baseline_file` 与基线路径的**比对归一化**；
+>   ③ 新增 §5.12 `inspect run --report` —— 一轮出报告，引擎只跑一次的硬约束；
+>   ④ 新增 §5.13 `inspect diff`（FR-8.3）与 `AlertBundle.run_id` / `replay` 两个字段。
+>   全部是加法：旧 Reader / 旧配置 / 旧调用方不改也能跑。
 
 > 维护人：A（架构与核心引擎）
 
@@ -166,6 +172,10 @@ class Reader(Protocol):
     def read_bytes(self, path: str) -> bytes: ...          # v1.1 新增
     def iter_lines(self, path: str) -> Iterator[tuple[int, str]]: ...
     def glob(self, pattern: str) -> list[str]: ...
+
+    # v1.6 收录：日志源解析与覆盖登记（原来只靠鸭子类型，见下）
+    def resolve_source(self, source: LogSource) -> SourceCoverage: ...
+    def track_source(self, source: LogSource) -> SourceCoverage: ...
 ```
 
 **`read_bytes` 的语义（v1.1，采纳 B 的提案）：**
@@ -175,6 +185,16 @@ class Reader(Protocol):
 3. 实现方只读，与铁律 3 一致
 
 为什么不能绕：哈希模块若直接 `Path.read_bytes()` 就绕开了 `ctx.reader`（违反铁律 1），快照回放时读到的是当下真实文件而非历史快照；若用 `read_text().encode()`，GBK/UTF-16 文件经编解码后字节已变，SHA-256 必然算错。
+
+**`resolve_source` / `track_source` 为什么要写进协议（v1.6）：**
+
+这两个方法以前不在协议里，但 `preprocess/pipeline.py` 直接调 `reader.track_source(source)` ——
+**靠鸭子类型的巧合维持依赖**。后果不是"可能出错"，而是确定出错：任何新写的 Reader
+（含测试替身）只要漏了它，就是 `AttributeError`，且炸在预处理深处。报错看起来像
+「这个 Reader 坏了」，不像「协议缺一条」。B 于 2026-11-15 确认收录。
+
+两者的分工是**先解析、再登记**：预处理要"先解析出路径、再决定怎么读"（W3C 要先读头部），
+所以解析这一步必须能单独暴露，不能和"计入本轮 coverage"绑死。
 
 **关于扩展参数**：`iter_lines` 允许以「仅关键字 + 默认值」的方式扩展参数（B 侧已有 `encoding` / `start_line` / `follow_rotation`），这种扩展不算破坏契约；改动既有参数顺序或语义才算。
 
@@ -453,6 +473,77 @@ cache:
 用户以为在看历史，实际看到的是刚现造的一份。
 
 回放不投递是刻意的：那一轮已经发过了，再发就是重复打扰，而同一份报告看三次就发三封邮件。
+
+回放还有一条**必须写进报告**的事实：**告警层冷静期没有重判**。回放的 `suppressed`
+只包含"引擎冷静期压住的那部分"，而告警层的告警状态库（`alert_state.json`）不参与回放 ——
+所以 `AlertBundle.replay = True` 时报告必须写「告警层冷静期未重判」，不能写「0 条被抑制」。
+同一个 `0` 有三种含义（真没抑制 / 没读到 / 没判），报告必须分得开。
+
+### 5.11 `targets.baseline_file` 与基线比对归一化（v1.6 新增，可选）
+
+| 键 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `targets.baseline_file` | `str` | `""` | 落盘基线文件（`inspect baseline accept` 写出）。留空 = 按 `var/baseline/baseline.json` 探测 |
+
+必须是**绝对路径**，与 `baseline_paths` 同口径：相对路径的基准是配置目录还是 CWD，
+会在「`accept` 写」和「`run` 读」之间分叉。
+
+**为什么要有显式配置**：探测不到时 `file_integrity` 会退化成"自己跟自己比"、恒 0 条，
+而「0 条」与「文件都没变」在报告上完全同形 —— 这是本系统最贵的一种歧义。
+
+**比对归一化（实现约定，不是可选建议）**：基线键可能是真机写法（反斜杠、盘符），
+快照清单里可能是正斜杠写法。直接按原始字符串比，同一份文件会**同时**被判成
+"基线里已消失"与"基线外新增"。所以比对前两边都归一为「正斜杠 + normpath」，
+但**不改写基线里存的原始路径** —— 报告要显示用户当初配置的那个写法。
+
+### 5.12 一轮出报告：`inspect run --report`（v1.6 新增）
+
+| 命令 | 行为 |
+|---|---|
+| `inspect run --report` | 跑一轮并出报告（md / html / json）。**默认影子模式**：记进报告，不投递 |
+| `inspect run --report --notify` | 同上，但本轮按正式模式投递告警通道（隐含 `--report`） |
+| `--out` / `--keep` | 覆盖配置里的 `report.output_dir` / `report.keep` |
+
+两条硬约束：
+
+1. **引擎只跑一次。** 终端里的结论与报告里的结论必须是同一次运行的两个视图。
+   实现上 `cli_report.report_from_result()` 只复用 `_render`，不构造引擎 ——
+   再跑一次会得到不同的 `run_id`、不同的耗时、不同的冷静期状态，于是"两个来源各说一套"。
+2. **`--notify` 与 `--dry-run` 同时给出 → 解析期就报错**（`typer.BadParameter`）。
+   前者要投递、后者明说不投递，与其猜一个不如挡掉。
+
+报告落盘失败**不吞结论**：结论已经打在终端上，但退出码必须是失败（`1` 配置错 / `2` 引擎或渲染错），
+否则守护脚本会以为这一轮一切正常。
+
+### 5.13 两次快照的差异对比：`inspect diff`（v1.6 新增，FR-8.3）
+
+| 命令 | 行为 |
+|---|---|
+| `inspect diff` | 对比**最近两轮**快照：新增 / 消失（确认修复）/ 等级变化 / 未判定 |
+| `inspect diff --from <run_id> --to <run_id>` | 指定两轮 |
+| `--all` / `--json` / `-o <path>` | 连"不变"也列出 / 机器可读 / 写文件 |
+
+只读 `run_snapshot`，**不重跑**。不可比时（快照不足两份、指定 id 不存在）**退 2**，
+与 `inspect report` 无快照同口径 —— "没什么可比"和"比完了没差异"是两件事，
+用同一个退出码会让脚本把前者当后者。
+
+**对齐键必须是 `fingerprint`，不是证据内容。** 指纹是
+`sha256(rule_id|host|subject|stable_token)`，不随证据行变化；按证据对齐会让
+"同一台机器上同一个问题、日志里多了一行"被判成"消失一条 + 新增一条"。
+
+**`tasks[].status` 必须参与对比**：`findings` 为空有三种含义（真没命中 / 任务超时 /
+日志源没读到），只看 findings 会把后两种读成"问题解决了"。
+
+### 5.14 报告包的两个新字段：`run_id` / `replay`（v1.6 新增）
+
+`AlertBundle` 增加两个默认值字段，旧调用方不传也能跑：
+
+| 字段 | 默认 | 用途 |
+|---|---|---|
+| `run_id` | `""` | 报告头要印这一轮。文件名只到秒，同秒两轮会重名；守护模式里"这份是哪一轮"是第一个要回答的问题 |
+| `replay` | `False` | 这份包是从快照回放出来的。模板据此把「0 条被抑制」改写成「告警层冷静期未重判」 |
+
+`run_id` **由调用方从 `RunResult` 带下来，这一层不生成** —— 自己生成一个，终端和报告就是两个 id。
 
 ---
 
