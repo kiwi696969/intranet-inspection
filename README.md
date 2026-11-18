@@ -3,15 +3,15 @@
 运行于内网的轻量级安全巡检工具，零外网依赖。对主机日志、文件完整性、配置合规做周期性巡检，
 输出**可解释告警（证据链）**与**等保 2.0 合规证据**，支持**快照回放**与**增量巡检**。
 
-> 当前状态：契约 **v1.5** 已冻结 · **1158 用例通过** · B 的 M1–M5 已合入（reader /
-> preprocess / checks / baseline / snapshot 回放），C 的 M5 报告层已合入（alert /
-> report / compliance），A 的 M4 已收口（FR-1 全七条 + 守护模式），M5 的引擎侧已收口：
-> **每轮巡检落一份结果快照**，`inspect report` 默认从快照回放（不重跑、不重复投递），
-> 落盘 md + html + json（数据源覆盖 / 检查项覆盖 / 证据链 / 等保矩阵）。
+> 当前状态：契约 **v1.6** 已冻结 · **1220 用例通过** · 三方成果已合成一条主干：
+> B 的 M1–M6（reader / preprocess / checks / baseline / 输入快照 / **两次快照差异对比** /
+> 装机自证），C 的 M5–M6 报告层（alert / report / compliance / **一轮出报告**），
+> A 的 M4–M5（FR-1 全七条 + 守护模式 + **结果快照与报告回放**）。
 >
 > **`inspect report` 的默认语义在 v1.5 变了**：以前是"现场跑一轮再出报告"，现在是
 > "回放最近一轮"。报告要写的是"当时发生了什么" —— 重跑会拿到新的 run_id 与时间戳，
-> 冷静期还会把告警压下去，报告最终写成「0 条告警」。要现场跑请加 `--fresh`。
+> 冷静期还会把告警压下去，报告最终写成「0 条告警」。要现场跑请加 `--fresh`；
+> 一轮跑完顺手出报告用 `inspect run --report`（引擎只跑一次，终端与报告是同一次运行）。
 
 
 ## 文档索引
@@ -25,7 +25,12 @@
 | [docs/log-sources.md](docs/log-sources.md) | 各发行版日志路径与格式调研表 | 部署到新系统时 |
 | [docs/a-delivery-m4.md](docs/a-delivery-m4.md) | M4 引擎交付说明：调度 / 去重 / 增量 / 状态库的六个决定 | 接引擎、写报告、做答辩时 |
 | [docs/a-delivery-m5.md](docs/a-delivery-m5.md) | M5 引擎交付说明：结果快照与报告回放，以及 `report` 为什么不再重跑 | 想知道「报告里的数从哪来」时 |
+| [docs/a-delivery-m5.md](docs/a-delivery-m5.md) | M5 引擎交付说明：结果快照与报告回放，以及 `report` 为什么不再重跑 | 想知道「报告里的数从哪来」时 |
 | [docs/m8-acceptance.md](docs/m8-acceptance.md) | **验收怎么当场跑、5 分钟演示、已知局限全清单、复盘** | 验收 / 答辩 / 交接时先看这份 |
+| [docs/m8-defense-script.md](docs/m8-defense-script.md) | **答辩口述稿**：八模块主线、数字出处、12 条预设问答、别说什么 | 上台前半小时念一遍 |
+| [docs/m8-offline-deploy.md](docs/m8-offline-deploy.md) | 断网现场怎么装：离线包构建、依赖清单、失败回退 | 去客户机房之前 |
+| [docs/a-delivery-v13.md](docs/a-delivery-v13.md) | v13 集成说明：三方分支怎么合的、冲突怎么裁 | 怀疑「功能是不是被合丢了」时 |
+| [docs/a-merge-v16.md](docs/a-merge-v16.md) | **v16 + C 补丁的合并说明**：谁带来什么、契约 v1.6 补了哪五条、第 2 次静默回退 | 合并后核对、或想知道「这条命令谁家的」时 |
 
 ## 团队与分工
 
@@ -97,6 +102,11 @@ inspect run --timing                 # 附每类检查项的耗时分布（默�
 inspect daemon --interval 5m         # 守护模式：按周期反复巡检，改配置不用重启
 inspect daemon --max-rounds 2 -q     # 自检：只跑两轮就退出，确认能起来再常驻
 
+inspect run --report                 # 跑一轮顺手出报告（引擎只跑一次；默认影子模式）
+inspect run --report --notify        # 同上，但本轮按正式模式投递告警通道
+inspect diff                          # 对比最近两轮快照：新增 / 消失 / 等级变化 / 未判定（FR-8.3）
+inspect diff --json -o diff.json      # 同一份差异的机器可读版本
+inspect selfcheck                     # 装机自证：六项（环境/规则/端到端/报告/回放一致/目录可写），不需外网
 inspect report                       # 回放最近一轮快照，出 md + html + json（默认，不重跑）
 inspect report --fresh               # 现场跑一轮再出报告（要投递告警就加它）
 inspect report --run 20261115-1932-a1b2  # 回放指定一轮（state show 里标了"可回放"的）
