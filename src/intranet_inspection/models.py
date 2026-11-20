@@ -238,6 +238,39 @@ class Finding:
         }
 
 
+# --------------------------------------------------------------- 未判定的判据
+#
+# 这一段放在**契约层**而不是告警层，是因为引擎和告警层都要用同一个判据。
+#
+# 起因（M6 集成，2026-11-18）：同一轮巡检跑两轮之后，
+#   inspect run    说「冷静期拦截 16 条」
+#   inspect report 说「告警 0 条 / 抑制 14 条 / 未判定 2 项」
+# 16 = 14 + 2。两个数各自都对，但差在引擎层用的是 ``len(suppressed)``（含 INFO 级的
+# 未判定条目），告警层只算真有结论的告警。读者看到两个数只会认为其中一个错了 ——
+# 而"两个入口对不上"恰恰是评审最容易抓的点。判据只允许有一份。
+#
+# 判定用**语义锚点**而不是 rule_id：同一条规则既可能出真结论、也可能出未判定条目
+# （``file_integrity`` 的「内容未变仅 mtime 变化」是**真结论**，不能一起收走），
+# 按规则名一刀切会把真结论误标成"没查"。
+UNDETERMINED_CONFIG_REFS = frozenset({"reader.mode"})
+UNDETERMINED_TITLE_MARKS: tuple[str, ...] = ("无法判定", "子检查未执行")
+UNDETERMINED_DETAIL_MARKS: tuple[str, ...] = ("本项结论不完整",)
+
+
+def undetermined_reason(finding: Finding) -> str | None:
+    """这条 Finding 是否属于「本轮没做出结论」。返回原因，否则 ``None``。"""
+    if finding.level is not Severity.INFO:
+        return None
+    config_ref = str(finding.evidence.config_ref or "")
+    if config_ref in UNDETERMINED_CONFIG_REFS or "无法判定权限位" in finding.title:
+        return "权限位不可信（回放旧清单或当前平台无 POSIX 权限位），这些路径本轮未判定"
+    if any(mark in finding.title for mark in UNDETERMINED_TITLE_MARKS):
+        return f"子检查未执行：{finding.title}"
+    if any(mark in (finding.detail or "") for mark in UNDETERMINED_DETAIL_MARKS):
+        return finding.detail
+    return None
+
+
 @dataclass
 class Snapshot:
     """巡检快照。用于时间点回放与两次快照差异对比。"""

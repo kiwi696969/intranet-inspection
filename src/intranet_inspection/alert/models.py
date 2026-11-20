@@ -22,7 +22,14 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Iterable, Sequence
 
-from ..models import Finding, Severity
+from ..models import (  # noqa: F401  —— 判据已下沉到契约层，这里 re-export 保持旧引用可用
+    UNDETERMINED_CONFIG_REFS,
+    UNDETERMINED_DETAIL_MARKS,
+    UNDETERMINED_TITLE_MARKS,
+    Finding,
+    Severity,
+    undetermined_reason,
+)
 
 STATUS_OPEN = "open"
 STATUS_SUPPRESSED = "suppressed"
@@ -57,12 +64,11 @@ def severity_label(level: Severity) -> str:
 # B 在 2026-11-10 / 11-12 两次提过同一件事：它们混进「信息」并计入告警数，读者就会
 # 把"巡检 16 项都看了"当成事实，而其中两项其实是空的。B 的建议是单列一区、不计入告警数。
 #
-# 判定用**语义锚点**而不是 rule_id：同一条规则既可能出真结论、也可能出未判定条目
-# （``file_integrity`` 的「内容未变仅 mtime 变化」是**真结论**，不能一起收走），
-# 按规则名一刀切会把真结论误标成"没查"。
-UNDETERMINED_CONFIG_REFS = frozenset({"reader.mode"})
-UNDETERMINED_TITLE_MARKS: tuple[str, ...] = ("无法判定", "子检查未执行")
-UNDETERMINED_DETAIL_MARKS: tuple[str, ...] = ("本项结论不完整",)
+# 判据本身（三个语义锚点常量 + ``undetermined_reason``）**不在本模块**，
+# 2026-11-18 起下沉到契约层 ``intranet_inspection.models``：引擎层也要用它把
+# 「冷静期拦截」拆成「告警 / 未判定」，判据只允许有一份。
+# 这里 re-export，旧的 ``from intranet_inspection.alert.models import undetermined_reason``
+# 写法全部继续有效。
 
 #: ``checkpoints[].status`` 里表示「本轮跑完了」的取值。
 #:
@@ -111,20 +117,6 @@ def running_platform() -> tuple[str, bool]:
         if part
     )
     return label, os.name != "nt"
-
-
-def undetermined_reason(finding: Finding) -> str | None:
-    """这条 Finding 是否属于「本轮没做出结论」。返回原因，否则 ``None``。"""
-    if finding.level is not Severity.INFO:
-        return None
-    config_ref = str(finding.evidence.config_ref or "")
-    if config_ref in UNDETERMINED_CONFIG_REFS or "无法判定权限位" in finding.title:
-        return "权限位不可信（回放旧清单或当前平台无 POSIX 权限位），这些路径本轮未判定"
-    if any(mark in finding.title for mark in UNDETERMINED_TITLE_MARKS):
-        return f"子检查未执行：{finding.title}"
-    if any(mark in (finding.detail or "") for mark in UNDETERMINED_DETAIL_MARKS):
-        return finding.detail
-    return None
 
 
 @dataclass

@@ -1,4 +1,4 @@
-# 接口契约 v1.6
+# 接口契约 v1.7
 
 
 > 冻结日期：第 1 周（2026-11-10）
@@ -23,6 +23,13 @@
 >   ③ 新增 §5.12 `inspect run --report` —— 一轮出报告，引擎只跑一次的硬约束；
 >   ④ 新增 §5.13 `inspect diff`（FR-8.3）与 `AlertBundle.run_id` / `replay` 两个字段。
 >   全部是加法：旧 Reader / 旧配置 / 旧调用方不改也能跑。
+> - **v1.7** 向后兼容增补（M6 集成收口）：
+>   ① 新增 §5.15「抑制只允许有一个数」—— `undetermined_reason` 下沉到 `models` 作为
+>   **唯一判据**，`alert.models` 改为 re-export；
+>   ② `RunResult.summary()` 新增 `suppressed_alerts` / `suppressed_undetermined`，
+>   旧键 `suppressed` 语义不变；
+>   ③ 终端与守护日志的「冷静期拦截」改为带拆分。
+>   起因是实测同一轮 `run` 说 16、`report` 说「14 + 2」，两个数都对但会对不上账。
 
 > 维护人：A（架构与核心引擎）
 
@@ -544,6 +551,43 @@ cache:
 | `replay` | `False` | 这份包是从快照回放出来的。模板据此把「0 条被抑制」改写成「告警层冷静期未重判」 |
 
 `run_id` **由调用方从 `RunResult` 带下来，这一层不生成** —— 自己生成一个，终端和报告就是两个 id。
+
+---
+
+### 5.15 「抑制」只允许有一个数（v1.7 新增）
+
+**事实起点**：同一份配置连跑两轮，两个入口给出两个数——
+
+```
+inspect run     → 发现：high 0 / … ；冷静期拦截 16 条
+inspect report  → 告警 0 条 / 抑制 14 条 / 未判定 2 项
+```
+
+`16 = 14 + 2`。两个数各自都对：引擎层按 `len(RunResult.suppressed)` 计数，而
+`AlertBundle.suppressed` 只算**真做出结论**的告警（未判定项单列在报告的 0.5 节）。
+但评审看到两个数只会认为其中一个错了 —— 而「两个入口对不上」是最容易被抓的点。
+
+**三条约束**：
+
+1. **判据唯一**。`models.undetermined_reason(finding)` 是「这条发现属于本轮没查成」
+   的唯一判据，引擎层与告警层都调它。`alert.models` 里的同名函数与三个锚点常量
+   改为 re-export（`from intranet_inspection.alert.models import undetermined_reason`
+   继续有效），**不许在两处各写一份**。
+2. **`RunResult.summary()` 拆两半，旧键不动**：
+
+   | 键 | 含义 |
+   |---|---|
+   | `suppressed` | 冷静期拦下的**总数**（原义不变，旧消费方照着读不会错） |
+   | `suppressed_alerts` | 其中真有结论的告警数（= 报告的「抑制 N 条」） |
+   | `suppressed_undetermined` | 其中「没查成」的条目数（= 报告的「N 项未判定」） |
+
+   `suppressed_alerts + suppressed_undetermined == suppressed` 恒成立。
+3. **终端输出带拆分**：`冷静期拦截 16 条（告警 14 / 未判定 2）`；
+   没有未判定项时退化为 `冷静期拦截 N 条`（写「未判定 0」是噪音）。
+   `inspect daemon` 的每轮日志行同此口径。
+
+回归用例：`tests/test_cli_suppressed_parity.py`（run ↔ report 同一轮两个数必须相等）、
+`tests/test_daemon.py::test_round_line_splits_suppressed_into_alerts_and_undetermined`。
 
 ---
 

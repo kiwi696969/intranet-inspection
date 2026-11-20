@@ -22,6 +22,7 @@ from intranet_inspection.daemon import (
     Daemon,
 )
 from intranet_inspection.engine import EngineError
+from intranet_inspection.models import Severity
 
 
 # ---------------------------------------------------------------- 替身
@@ -73,12 +74,27 @@ class FakeWatcher:
         return self._config, reloaded, error
 
 
+def make_finding(*, level=Severity.INFO, title="假结论", detail="", config_ref=None):
+    """最小可行的 Finding 替身。
+
+    只带 ``models.undetermined_reason`` 会读的四个字段：daemon 用这个判据把
+    「冷静期拦截」拆成「告警 / 未判定」，假对象缺字段会让守护线程直接炸。
+    用真 ``Finding`` 又要凑一份完整 ``Evidence``，对调度类用例是噪音。
+    """
+    return SimpleNamespace(
+        level=level,
+        title=title,
+        detail=detail,
+        evidence=SimpleNamespace(config_ref=config_ref),
+    )
+
+
 def make_result(*, findings=0, high=0, suppressed=0, failed=0):
     return SimpleNamespace(
         run_id="run-x",
-        findings=[object() for _ in range(findings)],
+        findings=[make_finding() for _ in range(findings)],
         counts={"high": high} if high else {},
-        suppressed=[object() for _ in range(suppressed)],
+        suppressed=[make_finding() for _ in range(suppressed)],
         failed_tasks=[object() for _ in range(failed)],
     )
 
@@ -402,6 +418,53 @@ def test_round_line_is_single_line():
     assert "\n" not in line
     for token in ("告警 3 条", "高危 1", "冷静期拦截 2", "失败 1", "耗时"):
         assert token in line
+
+
+def test_round_line_splits_suppressed_into_alerts_and_undetermined():
+    """冷静期拦截必须拆成「告警 / 未判定」两半。
+
+    起因（M6 集成）：同一轮巡检，`inspect run` 报「冷静期拦截 16 条」，
+    `inspect report` 报「抑制 14 条 / 未判定 2 项」。16 = 14 + 2 谁都对，
+    但两个入口报两个数，评审只会认为其中一个错了。所以总数后面必须带拆分。
+    """
+    clock = FakeClock()
+    result = make_result()
+    result.suppressed = [
+        make_finding(level=Severity.HIGH, title="高危条目"),
+        # INFO 但没有未判定标记 = 真结论，仍算告警
+        make_finding(level=Severity.INFO, title="信息级结论"),
+        # title 命中语义锚点 = 本轮没查成
+        make_finding(level=Severity.INFO, title="日志源 syslog 无法判定"),
+    ]
+    daemon = build(
+        make_config(interval=60),
+        engine=FakeEngine(clock, result=result),
+        clock=clock,
+    )
+    daemon.max_rounds = 1
+    daemon.run()
+
+    line = daemon.records[0].line()
+    assert "冷静期拦截 3" in line
+    assert "（告警 2 / 未判定 1）" in line
+
+
+def test_round_line_omits_breakdown_when_nothing_is_undetermined():
+    """没有未判定项时不加括号 —— 全是告警时写「（告警 2 / 未判定 0）」是噪音。"""
+    clock = FakeClock()
+    result = make_result()
+    result.suppressed = [make_finding(level=Severity.HIGH), make_finding(level=Severity.MEDIUM)]
+    daemon = build(
+        make_config(interval=60),
+        engine=FakeEngine(clock, result=result),
+        clock=clock,
+    )
+    daemon.max_rounds = 1
+    daemon.run()
+
+    line = daemon.records[0].line()
+    assert "冷静期拦截 2" in line
+    assert "未判定" not in line
 
 
 def test_failed_round_line_carries_reason():

@@ -30,6 +30,7 @@ from typing import Any, Callable, Deque
 
 from .config.reload import ConfigWatcher
 from .engine import EngineError, InspectionEngine
+from .models import undetermined_reason
 
 #: 连续失败到上限时的退出码。与"有高危"（1）、"跑不起来"（2）区分开：
 #: 监控按退出码分流时，这三种要能分开处理。
@@ -69,6 +70,10 @@ class RoundRecord:
     findings: int = 0
     high: int = 0
     suppressed: int = 0
+    #: 冷静期拦截里真正做出结论的告警数（与 ``inspect report`` 的「抑制」同口径）
+    suppressed_alerts: int = 0
+    #: 冷静期拦截里本来就「没查成」的条目数（与报告的「未判定」同口径）
+    suppressed_undetermined: int = 0
     failed: int = 0
     error: str | None = None
     reloaded: bool = False
@@ -86,7 +91,11 @@ class RoundRecord:
         parts = [f"[{stamp}] 第 {self.seq} 轮完成"]
         parts.append(f"告警 {self.findings} 条（高危 {self.high}）")
         if self.suppressed:
-            parts.append(f"冷静期拦截 {self.suppressed}")
+            # 拆开报的理由同 ``RunResult.lines()``：只写总数会和报告层对不上
+            detail = ""
+            if self.suppressed_undetermined:
+                detail = f"（告警 {self.suppressed_alerts} / 未判定 {self.suppressed_undetermined}）"
+            parts.append(f"冷静期拦截 {self.suppressed}{detail}")
         if self.failed:
             parts.append(f"失败 {self.failed}")
         parts.append(f"耗时 {self.duration_ms / 1000:.1f}s")
@@ -239,6 +248,12 @@ class Daemon:
             record.findings = len(result.findings)
             record.high = result.counts.get("high", 0)
             record.suppressed = len(result.suppressed)
+            # 拆成「告警 / 未判定」两半，否则和报告层对不上（见 ``RunResult.lines()``）。
+            # 这里从列表直接按同一判据算，不读 result 的新属性 —— daemon 只需要
+            # ``suppressed`` 这一个契约字段，测试里的假结果对象也不用跟着改。
+            undetermined = sum(1 for f in result.suppressed if undetermined_reason(f) is not None)
+            record.suppressed_undetermined = undetermined
+            record.suppressed_alerts = len(result.suppressed) - undetermined
             record.failed = len(result.failed_tasks)
 
         if self._on_round is not None:

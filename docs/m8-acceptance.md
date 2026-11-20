@@ -20,17 +20,17 @@ python scripts/acceptance.py --quick  # 跳过 pytest，只跑其余五项（约
 > 所以验收里必须带 `--no-fail-on-high`，否则"发现了高危"会被误当成"验收失败"。
 > 评审现场看到 exit 1，先看是脚本打的 `验收未通过：N 项失败`，还是工具打的告警。
 
-**本机实测（2026-11-14，Windows 11 / Python 3.13 / NVMe）：**
+**本机实测（2026-11-20，Windows 11 / Python 3.10.11 / NVMe）：**
 
 ```
 检查项          结果   关键数字 / 失败原因
 ------------------------------------------------------------
-用例全绿        PASS   1209 passed in 64.85s
+用例全绿        PASS   1232 passed in 38.17s
 12 条规则装配   PASS   12 条规则产出结论
 等保映射自检    PASS   规则 12 条（启用 12 / 未启用 0）/ 映射 12 条 / 条款 10 个
 端到端巡检      PASS   告警 14 条（high 10 / medium 3 / low 1 / info 0） 结论完整 否（2 项未判定）
 回放一致性      PASS   真机 16 条 / 回放 16 条，指纹一致
-打包复检        PASS   214 条目、编译产物 0 个
+打包复检        PASS   218 条目、编译产物 0 个
 
 验收通过：6 项全部 PASS
 ```
@@ -50,7 +50,7 @@ python scripts/acceptance.py --quick  # 跳过 pytest，只跑其余五项（约
 | **M3** 预处理·哈希·状态缓存 | 一条构造的异常日志走完全链路并产出一条带分级的告警；改动过的文件报"内容修改"而非"新增" | `acceptance.py` 第 4 项（11 条带等级告警）；`test_diff_detects_modified` / `test_diff_detects_added_and_deleted` | 完成 |
 | **M4** 多线程巡检引擎 | 并发跑多检查项、单任务卡死不拖垮整轮、每类任务耗时可见、不得 `readlines()` 全量载入 | `runner.py:284` ThreadPool；`:578` timeout + `blocked_tasks()`；`TaskResult.duration_ms`；`grep -rn readlines src/` 零命中 | 完成 |
 | **M5** 证据链与快照回放 | 每条告警给出文件+行号+匹配片段+可复现命令；历史快照重放得一致结果 | 报告每条的 `Evidence`（`locations` / `raw_lines` / `reproduce`）；`acceptance.py` 第 5 项（真机 13 ↔ 回放 13，逐条指纹一致） | 完成 |
-| **M6** 等保映射与集成 | 一条命令完成"读配置→增量→告警→报告"，产出 HTML 与合规矩阵 | `inspect report -c <cfg>` 一次产出 md + html；`acceptance.py` 第 3、4 项 | 进行中（C 侧规则库仍在补） |
+| **M6** 等保映射与集成 | 一条命令完成"读配置→增量→告警→报告"，产出 HTML 与合规矩阵 | `inspect report -c <cfg>` 一次产出 md + html + json（三份都带矩阵）；`acceptance.py` 第 3、4 项全 PASS；`run` / `report` 的抑制口径已统一（局限 4 闭环） | **完成**（A 侧集成 11-20 收口；覆盖 4/10 是主动划范围，扩覆盖需 C 侧新规则） |
 | **M7** 测试与性能 | 覆盖率达标、10 万行耗时可接受、24h 无内存增长 | 覆盖率 94%（CI 门槛 90）；10 万行五段共 1424 ms；`test_steady_state_memory_does_not_grow` | 进行中 |
 | **M8** 交付与复盘 | 干净机器（无外网、无 Python）部署跑通 | 本文件 + `acceptance.py`；离线打包属 A 的 PyInstaller/venv 部分 | 进行中 |
 
@@ -105,7 +105,7 @@ python scripts/acceptance.py --quick
 | 1 | ~~快照不存目录条目~~ **已解决，但有三条前提** | 要"回放能复核目录权限"，必须**同时**满足：①清单 v3（`kind=dir` 条目）②**POSIX 平台采集**（Windows 的 `st_mode` 是合成值，`_platform_mode()` 一律返 0，换清单版本也没用）③**配置里直接写那个目录**（只写文件路径或通配符不产生目录条目）。若配置只写文件，真机同样不判目录 → 两侧结论仍一致，属**配置选择**不是缺陷。v2 老快照仍退回"无法判定"（不会变坏）| 清单 v3 加了 `kind=dir` 条目（不存字节，只存 mode/mtime/inode）；`demo --snapshot` 已改为按配置路径采集，产物里能看到目录条目 | B（已闭环，附条件）|
 | 2 | **只认 `\n` 换行** | 旧 Mac 风格（只有 `\r`）的日志会被当成 1 行 | 改热路径去兼容几乎不存在的格式不值；现在会**发警告**并给转换命令 | B（已按"出声"处理）|
 | 3 | **断点复用信 `size+mtime`** | 巡检中断窗口内被改、又保留了 size/mtime（`cp -p`）会漏报 | 续检的固有代价；关掉 `resume` 可规避 | B（用例已钉住，`docs/b-delivery.md` 4.32）|
-| 4 | **`run` 与 `report` 两个入口** | 同一轮 `run` 说"冷静期拦截 13"、`report` 说"抑制 11 + 未判定 2"，读者会以为哪个错了 | 两个数都对，是分拣口径不同；收敛入口属 CLI 边界 | A |
+| 4 | ~~`run` 与 `report` 两个入口数对不上~~ **已解决（11-20）** | 以前同一轮 `run` 说「冷静期拦截 16」、`report` 说「抑制 14 + 未判定 2」，读者会以为哪个错了；现在 `run` 也写成「16 条（告警 14 / 未判定 2）」 | 差的正是 INFO 级未判定条目：引擎层按 `len(suppressed)` 计数，告警层只算真有结论的告警。判据已下沉到 `models.undetermined_reason`，引擎与告警层共用一份；`tests/test_cli_suppressed_parity.py` 钉住跨入口一致 | A（已闭环）|
 | 5 | ~~`Finding.host` 恒 `localhost`~~ **已解决（11-15）** | 以前多主机部署会互相吞告警；现在 demo 16 条结论的 host 集合 = `{'demo-host'}` | A 已注入 `targets.host` | A（已闭环）|
 | 6 | ~~`extras["baseline_path"]` 未注入~~ **已解决（11-15）** | 以前配了基线的站点恒 0 条；现在 demo 从 11 条变 14 条，`selfcheck` 能验"完整性三态各 1 条" | A 补了 `_resolve_baseline_path()` + `baseline_file` 配置项 | A（已闭环）|
 | 7 | **解析占 90% 耗时** | 10 万行 1424 ms，其中解析 1291 ms | 已做过两轮优化（−27%）；再往前要"引擎先按规则筛行"，属接口改动 | A 决策 / B 实现 |

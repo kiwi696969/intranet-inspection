@@ -39,7 +39,7 @@ from typing import Any, Callable, Sequence
 from ..config.loader import LoadedConfig
 from ..config.rules import RuleDef
 from ..context import Context
-from ..models import FINGERPRINT_ALGO_VERSION, Finding, Severity
+from ..models import FINGERPRINT_ALGO_VERSION, Finding, Severity, undetermined_reason
 from ..preprocess import Preprocessor
 from ..reader import STATUS_OK, LogSource, SourceCoverage
 from ..reader.file_reader import FileReader
@@ -121,6 +121,16 @@ class RunResult:
         ]
 
     @property
+    def suppressed_alerts(self) -> list[Finding]:
+        """被冷静期拦下、但**真做出了结论**的发现（报告里的「抑制 N 条」）。"""
+        return [f for f in self.suppressed if undetermined_reason(f) is None]
+
+    @property
+    def suppressed_undetermined(self) -> list[Finding]:
+        """被拦下但本来就「没查成」的条目（报告里的「N 项未判定」）。"""
+        return [f for f in self.suppressed if undetermined_reason(f) is not None]
+
+    @property
     def failed_tasks(self) -> list[task_mod.TaskResult]:
         return [t for t in self.tasks if t.failed]
 
@@ -158,6 +168,10 @@ class RunResult:
             "counts": self.counts,
             "findings": len(self.findings),
             "suppressed": len(self.suppressed),
+            #: 冷静期拦下的两部分分开给。只给总数会让消费方（报告、看板）
+            #: 把「没查成」当成「查了有问题」，两者差一个数量级的处置优先级。
+            "suppressed_alerts": len(self.suppressed_alerts),
+            "suppressed_undetermined": len(self.suppressed_undetermined),
             "coverage": [c.format_line() for c in self.coverage],
             "reused_sources": [n for n, reused in self.reused_sources.items() if reused],
             "checkpoints": list(self.checkpoints),
@@ -243,10 +257,22 @@ class RunResult:
             f"{self.duration_ms / 1000:.1f}s，{len(self.tasks)} 条规则）"
         )
         counts = self.counts
+        # 冷静期拦截必须拆成两部分报。只写总数会和 `inspect report` 对不上：
+        # 报告里的「抑制 N 条」只算真有结论的告警，未判定项单列在 0.5 节。
+        # 2026-11-18 之前这里直接写 len(self.suppressed)，实测第二轮报 16、报告报 14 ——
+        # 两个数各自都对，但评审只会认为其中一个错了。
+        blocked = len(self.suppressed)
+        if self.suppressed_undetermined:
+            blocked_text = (
+                f"冷静期拦截 {blocked} 条"
+                f"（告警 {len(self.suppressed_alerts)} / 未判定 {len(self.suppressed_undetermined)}）"
+            )
+        else:
+            blocked_text = f"冷静期拦截 {blocked} 条"
         out.append(
             f"发现：high {counts['high']} / medium {counts['medium']} / "
             f"low {counts['low']} / info {counts['info']}；"
-            f"冷静期拦截 {len(self.suppressed)} 条"
+            f"{blocked_text}"
         )
 
         if self.reused_sources:
