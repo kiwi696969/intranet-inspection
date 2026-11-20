@@ -128,7 +128,10 @@ def test_report_command_is_registered():
     没有"只出 json"这回事，保留一个假的 ``--format`` 只会让人以为能选。
     真正的端到端断言在 ``tests/test_cli_report.py``（跑引擎 + 落盘 + 矩阵）。
     """
-    r = runner.invoke(app, ["report", "--help"])
+    # 固定一个宽终端：Rich 会按终端宽度排版，窄宽度下长选项名所在列可能被折行/截断，
+    # 断言就从「选项有没有注册」变成「这一行放不放得下」。CI（Ubuntu runner）实测过
+    # 宽度 80 时 --out / --keep 取不到，本地 Windows 取得到，属于排版噪声不是缺陷。
+    r = runner.invoke(app, ["report", "--help"], env={"COLUMNS": "200"})
     assert r.exit_code == 0
     assert "--out" in r.stdout and "--keep" in r.stdout
 
@@ -249,7 +252,13 @@ def test_run_only_limits_executed_rules(config_factory):
 
 def test_run_skip_disables_named_rule(config_factory):
     path = _rules_config(config_factory)
-    r = runner.invoke(app, ["run", "-c", str(path), "--skip", "file_integrity"])
+    # 带 --no-fail-on-high：这条测的是「--skip 有没有真的少装配一条规则」，不是退出码策略。
+    # 跑真实规则集时退出码取决于本机状态 —— Ubuntu runner 上 suid_unexpected 会命中
+    # 二十多条 high（/bin/su、/bin/sudo 等确实带 SUID），run 按设计对高危退 1。
+    # 不断言 0 也不会漏掉「skip 失效」：下面那条启用条数的断言本身就是准的。
+    r = runner.invoke(
+        app, ["run", "-c", str(path), "--skip", "file_integrity", "--no-fail-on-high"]
+    )
     assert r.exit_code == 0
     assert "启用 11 条" in r.stdout
 
@@ -270,16 +279,17 @@ def test_run_only_and_skip_are_mutually_exclusive(config_factory):
 
 
 # ---------------------------------------------------------------- FR-1.7 耗时输出
+# 下面两条同样加 --no-fail-on-high：断言的是「耗时行在不在」，与本机有没有高危无关。
 def test_run_prints_timing_by_default(config_factory):
     path = _rules_config(config_factory)
-    r = runner.invoke(app, ["run", "-c", str(path)])
+    r = runner.invoke(app, ["run", "-c", str(path), "--no-fail-on-high"])
     assert r.exit_code == 0
     assert "耗时（" in r.stdout
 
 
 def test_run_no_timing_hides_timing(config_factory):
     path = _rules_config(config_factory)
-    r = runner.invoke(app, ["run", "-c", str(path), "--no-timing"])
+    r = runner.invoke(app, ["run", "-c", str(path), "--no-timing", "--no-fail-on-high"])
     assert r.exit_code == 0
     assert "耗时（" not in r.stdout
 
