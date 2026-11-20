@@ -101,7 +101,7 @@ python scripts/acceptance.py                 → 六项全 PASS
 等保映射自检    PASS   规则 12 条（启用 12 / 未启用 0）/ 映射 12 条 / 条款 10 个
 端到端巡检      PASS   告警 14 条（high 10 / medium 3 / low 1 / info 0） 结论完整 否（2 项未判定）
 回放一致性      PASS   真机 16 条 / 回放 16 条，指纹一致
-打包复检        PASS   218 条目、编译产物 0 个
+打包复检        PASS   220 条目、编译产物 0 个
 ```
 
 > 环境提示：`acceptance.py` 用 `sys.executable` 起子进程，必须用项目 `.venv` 的 python 跑。
