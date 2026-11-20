@@ -36,6 +36,14 @@ jobs:
           python -c "import intranet_inspection.models, intranet_inspection.context, intranet_inspection.registry"
           python -c "import inspect as std; assert 'site-packages' not in std.__file__, 'stdlib inspect 被遮蔽'"
 
+      - name: Compliance self-check
+        # M6 集成门禁（A，2026-11-20）：`rules/compliance.yaml` 的映射完整性、条款口径、
+        # 以及「未覆盖控制点必须给出原因+下一步」都在这一条里。退出码 1 = 有 error。
+        # 之前一直没接进来，是因为 `file_integrity` 的 `rule_id` 由引擎注入、被误报成「缺失」
+        # 造成假红；2026-11-20 复跑 `tools/check_compliance.py` 与子命令均 self-pass，
+        # 假红不再复现，故上闸。
+        run: python -m intranet_inspection.cli compliance check
+
       - name: Test
         # 覆盖率门槛（M7 C 侧牵头项）：本地实测 94.0%，门槛压到 90 留 4 个点余量 ——
         # 平台差异（Linux 上权限类结论与 Windows 不同）会让分支覆盖略飘，卡在 94 会假红。

@@ -142,10 +142,24 @@ python scripts/acceptance.py                 → 六项全 PASS
 我**没有直接改 yaml**，也**没有先删代码里的未覆盖原因** —— 顺序反了会让报告出现
 「未覆盖但理由栏空白」。等 C 落 yaml，我一次改完三处（原因表、`4/10` 断言、映射清单断言）。
 
-### 6.2 `check_compliance.py` 还没接 CI
+### 6.2 ~~`check_compliance.py` 还没接 CI~~ **已接（11-20）**
 
-它会把引擎注入的 `rule_id` 报成「缺失」（B 侧的假红），所以只放在 `acceptance.py`
-第 4 项里跑、不进 CI 门禁。等 B 修完再接。
+原先不接的理由是它会报一片假红（引擎注入的 `rule_id` 被当成「缺失」，B 侧的问题），
+接了等于天天红，和真实缺口混在一起看不出哪个是真的。
+
+11-20 复跑验证：`tools/check_compliance.py` 与 `inspect compliance check` **两条入口都 self-pass**
+（覆盖 4/10、规则 12 / 映射 12 / 条款 10、未覆盖 6 条各带原因与下一步），假红不再复现 ——
+`tests/test_cli_compliance.py:47` 的 `assert result.ok` 其实一直在挡，只是没人把它接到流水线上。
+
+现在 `.github/workflows/ci.yml` 在 `Test` 之前加了一步：
+
+```yaml
+- name: Compliance self-check
+  run: python -m intranet_inspection.cli compliance check
+```
+
+接在 pytest **之前**是有意的：yaml 或映射被改坏时，先看到一句「哪个条款缺、哪条规则没映射」，
+比在一堆 pytest 失败里翻更快。
 
 ---
 
