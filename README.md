@@ -25,7 +25,8 @@
 | [docs/log-sources.md](docs/log-sources.md) | 各发行版日志路径与格式调研表 | 部署到新系统时 |
 | [docs/a-delivery-m4.md](docs/a-delivery-m4.md) | M4 引擎交付说明：调度 / 去重 / 增量 / 状态库的六个决定 | 接引擎、写报告、做答辩时 |
 | [docs/a-delivery-m5.md](docs/a-delivery-m5.md) | M5 引擎交付说明：结果快照与报告回放，以及 `report` 为什么不再重跑 | 想知道「报告里的数从哪来」时 |
-| [docs/a-delivery-m5.md](docs/a-delivery-m5.md) | M5 引擎交付说明：结果快照与报告回放，以及 `report` 为什么不再重跑 | 想知道「报告里的数从哪来」时 |
+| [docs/a-delivery-m6.md](docs/a-delivery-m6.md) | **M6 集成交付说明**：抑制计数为什么只能有一个数、契约 v1.7、还差哪一处覆盖 | 解释「run 和 report 的数为什么一样」时 |
+| [docs/a-m6-compliance-proposal.md](docs/a-m6-compliance-proposal.md) | **8.1.4.7 应挂 `file_integrity` 的判据提案**（覆盖 4/10 → 5/10） | 等保覆盖被问住时 |
 | [docs/m8-acceptance.md](docs/m8-acceptance.md) | **验收怎么当场跑、5 分钟演示、已知局限全清单、复盘** | 验收 / 答辩 / 交接时先看这份 |
 | [docs/m8-defense-script.md](docs/m8-defense-script.md) | **答辩口述稿**：八模块主线、数字出处、12 条预设问答、别说什么 | 上台前半小时念一遍 |
 | [docs/m8-offline-deploy.md](docs/m8-offline-deploy.md) | 断网现场怎么装：离线包构建、依赖清单、失败回退 | 去客户机房之前 |
