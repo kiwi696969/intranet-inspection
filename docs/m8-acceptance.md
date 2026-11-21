@@ -223,11 +223,11 @@ C23 兼容符号。Ubuntu 24.04 的 gcc + 头文件会把 `strtol` 一族重定�
 
 ## 七、交付物（云盘）
 
-| 文件 | 状态 | 说明 |
+| 文件 | file_id | 说明 |
 |---|---|---|
-| `intranet-inspection-0.1.0-linux-x86_64.zip` | 已构建 | 离线部署包：**76 个文件 / 17.0 MB**，md5 `13dac835d9e45f20a9d5c68cc734d635`；**glibc ≥ 2.38**（见 6.3）|
-| 源码包（`git archive`） | 待打 | 主干 `40cc3e2`，打包复检 **225 条目 / 0 编译产物** |
+| `intranet-inspection-805e19e-delivery.zip` | `QqooFCDEmnds` | 源码交付包：**225 条目 / 929 KB**，md5 `c13d5831cb2b903763d037735dd93d8d`（`scripts/package.py` 打，与验收第 6 项同口径）|
+| `intranet-inspection-0.1.0-linux-x86_64.zip` | `QLsYzWonFYLv` | 离线部署包：**76 个文件 / 17.0 MB**，md5 `13dac835d9e45f20a9d5c68cc734d635`；**glibc ≥ 2.38**（见 6.3，需重建）|
 | `docs/` 全套 | 在库内 | 契约 v1.7、验收与复盘、答辩口述稿、离线部署、M4–M7 交付说明 |
 
 > 上一版这里列的是 `integrated-v9`（190 条目）/ `C-M3M5-v7` 等历史包，已随主干前进作废，
-> 不再列 —— 列着旧包比不列更容易让人拿错。云盘上的最终包以 M8 收口时上传的那一份为准。
+> 不再列 —— 列着旧包比不列更容易让人拿错。
