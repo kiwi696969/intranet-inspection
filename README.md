@@ -31,6 +31,7 @@
 | [docs/m8-acceptance.md](docs/m8-acceptance.md) | **验收怎么当场跑、5 分钟演示、已知局限全清单、复盘** | 验收 / 答辩 / 交接时先看这份 |
 | [docs/m8-defense-script.md](docs/m8-defense-script.md) | **答辩口述稿**：八模块主线、数字出处、12 条预设问答、别说什么 | 上台前半小时念一遍 |
 | [docs/m8-offline-deploy.md](docs/m8-offline-deploy.md) | 断网现场怎么装：离线包构建、依赖清单、失败回退 | 去客户机房之前 |
+| [docs/m8-product-readiness.md](docs/m8-product-readiness.md) | **产品就绪度**：AC-1~AC-7 逐条判定、P0 交付面、三处缺口与补齐代价 | 被问「这算不算完整产品」时 |
 | [docs/a-delivery-v13.md](docs/a-delivery-v13.md) | v13 集成说明：三方分支怎么合的、冲突怎么裁 | 怀疑「功能是不是被合丢了」时 |
 | [docs/a-merge-v16.md](docs/a-merge-v16.md) | **v16 + C 补丁的合并说明**：谁带来什么、契约 v1.6 补了哪五条、第 2 次静默回退 | 合并后核对、或想知道「这条命令谁家的」时 |
 
