@@ -223,11 +223,14 @@ C23 兼容符号。Ubuntu 24.04 的 gcc + 头文件会把 `strtol` 一族重定�
 
 ## 七、交付物（云盘）
 
-| 文件 | file_id | 说明 |
+| 文件 | 规格 | 说明 |
 |---|---|---|
-| `intranet-inspection-805e19e-delivery.zip` | `QqooFCDEmnds` | 源码交付包：**225 条目 / 929 KB**，md5 `c13d5831cb2b903763d037735dd93d8d`（`scripts/package.py` 打，与验收第 6 项同口径）|
-| `intranet-inspection-0.1.0-linux-x86_64.zip` | `QLsYzWonFYLv` | 离线部署包：**76 个文件 / 17.0 MB**，md5 `13dac835d9e45f20a9d5c68cc734d635`；**glibc ≥ 2.38**（见 6.3，需重建）|
-| `docs/` 全套 | 在库内 | 契约 v1.7、验收与复盘、答辩口述稿、离线部署、M4–M7 交付说明 |
+| `intranet-inspection-<commit>-delivery.zip` | **225 条目 / 929 KB** | 源码交付包，`python scripts/package.py -o <路径>` 产出，与验收第 6 项同口径 |
+| `intranet-inspection-0.1.0-linux-x86_64.zip` | **76 个文件 / 17.0 MB** | 离线部署包，`python scripts/build_offline.py` 产出；**glibc ≥ 2.38**（见 6.3，需重建）|
+| `docs/` 全套 | — | 契约 v1.7、验收与复盘、答辩口述稿、离线部署、M4–M7 交付说明 |
 
-> 上一版这里列的是 `integrated-v9`（190 条目）/ `C-M3M5-v7` 等历史包，已随主干前进作废，
-> 不再列 —— 列着旧包比不列更容易让人拿错。
+> **文件名带 commit 前缀、file_id 与 md5 只写在发布动态里，不写进版本库。**
+> 理由很实际：包是"某次提交打的"，写死 md5 就得为了改一行 md5 重打一次包，
+> 重打完 md5 又变 —— 这个项目已经因为"包与分支不同步"丢过两次文件
+> （README 静默回退、v14 缺三个提交），别再自己造一个循环。
+> 交付时以云盘上最新一次上传的包为准，校验值取"发出去那条动态里写的"。
