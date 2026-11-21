@@ -155,3 +155,41 @@ def test_explicit_from_to_are_ordered_by_time_not_by_argument_order(tmp_path):
     data = json.loads(result.output)
     assert data["old"]["run_id"] == "early"
     assert data["counts"]["added"] == 1, "时间顺序错了会把新增算成消失"
+
+
+def test_single_run_id_is_rejected_with_next_step(tmp_path):
+    """只给一头没法确定对比对象 —— 要说清"同时给 --from 与 --to"。"""
+    cfg, db = _config(tmp_path)
+    _seed(db, _payload("r1", started_at="2026-11-17T09:00:00+00:00"))
+
+    result = CliRunner().invoke(app, ["diff", "-c", str(cfg), "--from", "r1"])
+
+    assert result.exit_code == 2
+    assert "--from" in result.output and "--to" in result.output
+
+
+def test_unknown_run_id_in_pair_exits_two(tmp_path):
+    cfg, db = _config(tmp_path)
+    _seed(
+        db,
+        _payload("r1", started_at="2026-11-17T09:00:00+00:00"),
+        _payload("r2", started_at="2026-11-17T10:00:00+00:00"),
+    )
+
+    result = CliRunner().invoke(
+        app, ["diff", "-c", str(cfg), "--from", "r1", "--to", "no-such-run"]
+    )
+
+    assert result.exit_code == 2
+    assert "no-such-run" in result.output
+
+
+def test_broken_config_reports_without_traceback(tmp_path):
+    """配置写坏时给一句人话 + 退出码 2，不要抛栈。"""
+    cfg, _db = _config(tmp_path)
+    cfg.write_text("engine:/n  max_workers: 'not-a-number'\n", encoding="utf-8")
+
+    result = CliRunner().invoke(app, ["diff", "-c", str(cfg)])
+
+    assert result.exit_code == 2
+    assert "Traceback" not in result.output

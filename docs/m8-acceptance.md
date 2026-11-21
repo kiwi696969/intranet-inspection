@@ -20,17 +20,17 @@ python scripts/acceptance.py --quick  # 跳过 pytest，只跑其余五项（约
 > 所以验收里必须带 `--no-fail-on-high`，否则"发现了高危"会被误当成"验收失败"。
 > 评审现场看到 exit 1，先看是脚本打的 `验收未通过：N 项失败`，还是工具打的告警。
 
-**本机实测（2026-11-20，Windows 11 / Python 3.10.11 / NVMe）：**
+**本机实测（2026-11-21，Windows 11 / Python 3.10.11 / NVMe）：**
 
 ```
 检查项          结果   关键数字 / 失败原因
 ------------------------------------------------------------
-用例全绿        PASS   1232 passed in 38.17s
+用例全绿        PASS   1251 passed in 41.25s
 12 条规则装配   PASS   12 条规则产出结论
 等保映射自检    PASS   规则 12 条（启用 12 / 未启用 0）/ 映射 12 条 / 条款 10 个
 端到端巡检      PASS   告警 14 条（high 10 / medium 3 / low 1 / info 0） 结论完整 否（2 项未判定）
 回放一致性      PASS   真机 16 条 / 回放 16 条，指纹一致
-打包复检        PASS   220 条目、编译产物 0 个
+打包复检        PASS   225 条目、编译产物 0 个
 
 验收通过：6 项全部 PASS
 ```
@@ -51,7 +51,7 @@ python scripts/acceptance.py --quick  # 跳过 pytest，只跑其余五项（约
 | **M4** 多线程巡检引擎 | 并发跑多检查项、单任务卡死不拖垮整轮、每类任务耗时可见、不得 `readlines()` 全量载入 | `runner.py:284` ThreadPool；`:578` timeout + `blocked_tasks()`；`TaskResult.duration_ms`；`grep -rn readlines src/` 零命中 | 完成 |
 | **M5** 证据链与快照回放 | 每条告警给出文件+行号+匹配片段+可复现命令；历史快照重放得一致结果 | 报告每条的 `Evidence`（`locations` / `raw_lines` / `reproduce`）；`acceptance.py` 第 5 项（真机 13 ↔ 回放 13，逐条指纹一致） | 完成 |
 | **M6** 等保映射与集成 | 一条命令完成"读配置→增量→告警→报告"，产出 HTML 与合规矩阵 | `inspect report -c <cfg>` 一次产出 md + html + json（三份都带矩阵）；`acceptance.py` 第 3、4 项全 PASS；`run` / `report` 的抑制口径已统一（局限 4 闭环） | **完成**（A 侧集成 11-20 收口；覆盖 4/10 是主动划范围，扩覆盖需 C 侧新规则） |
-| **M7** 测试与性能 | 覆盖率达标、10 万行耗时可接受、24h 无内存增长 | 覆盖率 94%（CI 门槛 90）；10 万行五段共 1424 ms；`test_steady_state_memory_does_not_grow` | 进行中 |
+| **M7** 测试与性能 | 覆盖率达标、10 万行耗时可接受、24h 无内存增长 | 覆盖率 94%（CI 门槛 90）；10 万行端到端 1.8 s（NFR-1.1 余量 30 倍）；增量 8.83%（NFR-1.3）；峰值 283 MB / 226 MB（NFR-1.4）；400 轮折算 169 KB/24h（NFR-2.2）。全部复跑命令与判据见 `docs/a-delivery-m7.md` | **完成**（A 侧口径。**NFR-1.4 余量只有 17 MB**，峰值随行数线性涨，三条改法在文档 §5.3 等 B / C 定） |
 | **M8** 交付与复盘 | 干净机器（无外网、无 Python）部署跑通 | 本文件 + `acceptance.py`；离线打包属 A 的 PyInstaller/venv 部分 | 进行中 |
 
 ---
@@ -108,7 +108,7 @@ python scripts/acceptance.py --quick
 | 4 | ~~`run` 与 `report` 两个入口数对不上~~ **已解决（11-20）** | 以前同一轮 `run` 说「冷静期拦截 16」、`report` 说「抑制 14 + 未判定 2」，读者会以为哪个错了；现在 `run` 也写成「16 条（告警 14 / 未判定 2）」 | 差的正是 INFO 级未判定条目：引擎层按 `len(suppressed)` 计数，告警层只算真有结论的告警。判据已下沉到 `models.undetermined_reason`，引擎与告警层共用一份；`tests/test_cli_suppressed_parity.py` 钉住跨入口一致 | A（已闭环）|
 | 5 | ~~`Finding.host` 恒 `localhost`~~ **已解决（11-15）** | 以前多主机部署会互相吞告警；现在 demo 16 条结论的 host 集合 = `{'demo-host'}` | A 已注入 `targets.host` | A（已闭环）|
 | 6 | ~~`extras["baseline_path"]` 未注入~~ **已解决（11-15）** | 以前配了基线的站点恒 0 条；现在 demo 从 11 条变 14 条，`selfcheck` 能验"完整性三态各 1 条" | A 补了 `_resolve_baseline_path()` + `baseline_file` 配置项 | A（已闭环）|
-| 7 | **解析占 90% 耗时** | 10 万行 1424 ms，其中解析 1291 ms | 已做过两轮优化（−27%）；再往前要"引擎先按规则筛行"，属接口改动 | A 决策 / B 实现 |
+| 7 | **解析占 92% 耗时** | 10 万行分段 2863 ms（Windows）/ 1318 ms（Ubuntu），解析段 2604 / 1217 ms；引擎端到端 1755 / 1472 ms。分段之和大于端到端是正常的：③ 内部又读又解码了一遍 | 已做过两轮优化（−27%）；再往前要"引擎先按规则筛行"，属接口改动。**峰值内存也在这条线上**：283 MB（10 万行）→ 525 MB（20 万行），根因是 `Event.fields` 预填 12 键（契约换确定性），三条改法见 `docs/a-delivery-m7.md` §5.3 | A 决策 / B 实现 |
 | 8 | **等保 8.1.4.5/6/8/9/10 未覆盖** | 合规矩阵 4/10 | 属工具边界外（要杀软 API / TPM / CMDB / 取证工具 / 数据分级台账），已逐条登记原因与下一步 | C |
 | 9 | **等保 8.1.4.7（数据完整性）未覆盖 —— 判据待修订，方案已提** | 原先卡两处，其中②（`extras["baseline_path"]` 未注入）已在 11-15 修掉，`file_integrity` 现在能出真结论（demo 3 条：改/删 high、增 medium）。剩下的只是「要不要挂 8.1.4.7」的判据问题：原定论把标准里的「重要数据」窄化成「业务数据」，标准原文并无此限定 | A 已提修订方案 `docs/a-m6-compliance-proposal.md`：应挂 `8.1.4.7`（覆盖 4/10 → 5/10），并在报告写明取证范围只到 `baseline_paths` 实际登记的路径 | C（落 `compliance.yaml`）/ A（跟着改三处断言与渲染）|
 

@@ -51,13 +51,13 @@
 | 数字 | 怎么复现 | 备注 |
 |---|---|---|
 | **1191** 个用例通过、0 失败 | `python -m pytest tests -q` | 1084 个用例定义，无重名 |
-| **覆盖率 93%** | `python -m pytest tests -q --cov=intranet_inspection` | CI 门槛 90%；最低 `selfcheck.py` 83%、`cli.py` 86% |
+| **覆盖率 94%**（7304 句 / 470 句未覆盖） | `python -m pytest tests -q --cov=intranet_inspection` | CI 门槛 90%；最低 `selfcheck.py` 83%、`reader/snapshot.py` 87% |
 | **14 条**告警（high 10 / medium 3 / low 1 / info 0） | `python scripts/demo_site.py --tamper && inspect report -c var/demo/config.yaml --dry-run` | 第二轮 = 0 条 + **抑制 14 条** |
 | **2 项**未能判定 | 同上，报告第 0.5 节 | 一项权限位、一项子检查未执行 |
 | 等保覆盖 **4/10** 条款 | `inspect compliance check` | 6 条未覆盖各自带原因与下一步 |
 | 回放 **16 ↔ 16**、指纹逐条一致 | `python scripts/acceptance.py` 第 5 项 | 真机与快照回放比的是指纹，不是条数 |
 | 装机自检 **6/6 PASS** | `inspect selfcheck` | 目标机上的一条命令自证 |
-| 10 万行 / 12.4 MB：**1424 ms**，解析占 1291 ms | `python scripts/bench_stages.py --lines 100000` | 读+解码只占 4%，改 IO 没用 |
+| 10 万行 / 12.4 MB：端到端 **1.8 s**（Windows）/ **1.5 s**（Ubuntu），解析占 92% | `python scripts/bench_stages.py --lines 100000` / `python scripts/bench_memory.py` | 读+解码只占 4%，改 IO 没用；峰值内存 283 MB / 226 MB |
 | 交付包 **210 条目**、0 编译产物 | `python scripts/acceptance.py` 第 6 项 | 曾因 `build/` 混入变成 249 条目，已加断言 |
 
 ---
@@ -126,9 +126,12 @@ python scripts/acceptance.py --quick
 > 明天看今天的报告还能复现出同一份结论。代价是只做"只读巡检"，不做主动防御。
 
 **Q6：性能能撑多大规模？**
-> 10 万行 1.4 秒、内存稳态不增长（5 轮实测首末差 < 1 MB）。瓶颈很明确：解析占 91%，
-> 读和编码只占 4% —— 所以优化方向是"少解析"，不是"读得更快"。这条有分段基准脚本支撑，
-> 不是估的。
+> 10 万行端到端 1.5–1.8 秒（Ubuntu / Windows），内存稳态不增长：**400 轮 × 1 万行**
+> 连跑，尾段折算 24 小时只涨 169 KB（目标 ≤10%）。瓶颈很明确：解析占 92%，
+> 读和编码只占 4% —— 所以优化方向是"少解析"，不是"读得更快"。这条有 `bench_stages` /
+> `bench_memory` / `soak` 三个脚本支撑，不是估的。
+> **一句诚实的补充**：峰值内存 283 MB 距 300 MB 的线只剩 17 MB，而且随行数线性涨
+> （20 万行 525 MB）。10 万行是验收规模，超了就得先控日志规模 —— 这条写在交付说明 §5.3。
 
 **Q7：等保只覆盖 4/10，为什么？**
 > 6 条分两类。一类是**工具边界外**（恶意代码防范、可信验证、备份恢复、剩余信息、个人信息），

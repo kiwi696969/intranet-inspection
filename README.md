@@ -3,7 +3,7 @@
 运行于内网的轻量级安全巡检工具，零外网依赖。对主机日志、文件完整性、配置合规做周期性巡检，
 输出**可解释告警（证据链）**与**等保 2.0 合规证据**，支持**快照回放**与**增量巡检**。
 
-> 当前状态：契约 **v1.7** 已冻结 · **1232 用例通过** · 三方成果已合成一条主干：
+> 当前状态：契约 **v1.7** 已冻结 · **1251 用例通过** · 三方成果已合成一条主干：
 > B 的 M1–M6（reader / preprocess / checks / baseline / 输入快照 / **两次快照差异对比** /
 > 装机自证），C 的 M5–M6 报告层（alert / report / compliance / **一轮出报告**），
 > A 的 M4–M5（FR-1 全七条 + 守护模式 + **结果快照与报告回放**）。
@@ -26,6 +26,7 @@
 | [docs/a-delivery-m4.md](docs/a-delivery-m4.md) | M4 引擎交付说明：调度 / 去重 / 增量 / 状态库的六个决定 | 接引擎、写报告、做答辩时 |
 | [docs/a-delivery-m5.md](docs/a-delivery-m5.md) | M5 引擎交付说明：结果快照与报告回放，以及 `report` 为什么不再重跑 | 想知道「报告里的数从哪来」时 |
 | [docs/a-delivery-m6.md](docs/a-delivery-m6.md) | **M6 集成交付说明**：抑制计数为什么只能有一个数、契约 v1.7、还差哪一处覆盖 | 解释「run 和 report 的数为什么一样」时 |
+| [docs/a-delivery-m7.md](docs/a-delivery-m7.md) | **M7 性能与长稳**：五项 NFR 的实测数字、复跑命令、内存为什么随行数线性涨 | 答辩被问「10 万行多快、会不会 OOM」时 |
 | [docs/a-m6-compliance-proposal.md](docs/a-m6-compliance-proposal.md) | **8.1.4.7 应挂 `file_integrity` 的判据提案**（覆盖 4/10 → 5/10） | 等保覆盖被问住时 |
 | [docs/m8-acceptance.md](docs/m8-acceptance.md) | **验收怎么当场跑、5 分钟演示、已知局限全清单、复盘** | 验收 / 答辩 / 交接时先看这份 |
 | [docs/m8-defense-script.md](docs/m8-defense-script.md) | **答辩口述稿**：八模块主线、数字出处、12 条预设问答、别说什么 | 上台前半小时念一遍 |
@@ -131,7 +132,19 @@ inspect state reset --yes            # 清空记忆（下一轮会把老问题�
 > 没有"确认这批变更是合法的"的命令，运维只会把规则关掉。所以它默认要 `--dry-run` 预览，
 > 真写时追加一行审计（谁 / 何时 / 为什么 / 旧新哈希）。
 
-三条约定：
+## 性能与长稳怎么复跑
+
+四个脚本都不进 CI 做数值断言（共享 runner 会抖），进 CI 的只有「脚本本身还能跑」的冒烟用例
+（`tests/test_perf_smoke.py`）。实测数字见 [docs/a-delivery-m7.md](docs/a-delivery-m7.md)。
+
+```bash
+python scripts/bench_stages.py --lines 100000   # 分段落耗时：瓶颈在解析段（占 92%）
+python scripts/bench_memory.py --lines 100000   # 引擎真跑一遍的峰值内存（NFR-1.4）
+python scripts/soak.py --rounds 400 --lines 10000 --json var/soak-400.json   # 长稳（NFR-2.2）
+python -m pytest tests -q --cov=intranet_inspection --cov-report=term        # 覆盖率
+```
+
+## 三条约定
 
 1. **优先级**：命令行 `-s` > 环境变量 > 配置文件 > 内置默认值。环境变量名形如
    `INSPECT_ENGINE__MAX_WORKERS=4`（双下划线分隔"节"与"键"），配置文件路径用 `INSPECT_CONFIG`。

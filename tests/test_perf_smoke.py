@@ -228,3 +228,66 @@ def test_stage_benchmark_runs_and_reports(tmp_path, capsys):
         assert stage in out, f"分段输出里缺 {stage}"
     assert "结论" in out
     del _sys
+
+
+def test_soak_script_runs_and_writes_curve(tmp_path, capsys):
+    """长稳压测脚本本身要能跑，且判据会给结论。
+
+    和 ``bench_stages`` 同样的道理：这类脚本不进 CI 就会被悄悄写坏，
+    坏掉的压测工具比没有更误导 —— 它还是会打印一张漂亮的表。
+    只跑 3 轮 500 行（秒级），验的是"能跑通、落了曲线、判据有输出"，
+    真实压测看 ``scripts/soak.py --rounds 400`` 的实测。
+    """
+    import importlib.util
+    import json
+
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location("soak", root / "scripts" / "soak.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    curve = tmp_path / "soak.json"
+    assert module.main(
+        [
+            "--rounds",
+            "3",
+            "--lines",
+            "500",
+            "--report-every",  # 顺带压一遍报告链路（矩阵 + 模板 + 保留策略）
+            "1",
+            "--json",
+            str(curve),
+        ]
+    ) == 0
+
+    out = capsys.readouterr().out
+    assert "判据通过" in out
+    data = json.loads(curve.read_text(encoding="utf-8"))
+    assert data["rounds"] == 3
+    assert len(data["samples"]) == 3
+    # 判据字段必须在，否则下游画图/贴报告时才发现少了一列
+    for key in ("tail_growth_kb", "tail_slope_bytes_per_round", "projected_24h_kb"):
+        assert key in data, f"曲线里缺 {key}"
+
+
+def test_memory_bench_script_runs_and_judges(capsys):
+    """峰值内存基准脚本（NFR-1.4）本身要能跑，且给得出达标/不达标结论。
+
+    ``scripts/bench_memory.py`` 是唯一能量到"引擎真跑一遍的峰值"的工具 ——
+    上两条内存用例量的都是预处理器，事件列表被 checkers 持有那部分它看不到，
+    所以这条峰值曲线没有别的守门人。跑 1500 行（秒级），只验结论句，
+    真实数字看 ``--lines 100000`` 的实测。
+    """
+    import importlib.util
+
+    root = Path(__file__).resolve().parents[1]
+    spec = importlib.util.spec_from_file_location(
+        "bench_memory", root / "scripts" / "bench_memory.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    assert module.main(["--lines", "1500"]) == 0
+    out = capsys.readouterr().out
+    assert "巡检期间峰值" in out
+    assert "NFR-1.4 达标" in out
