@@ -158,14 +158,32 @@ def test_explicit_from_to_are_ordered_by_time_not_by_argument_order(tmp_path):
 
 
 def test_single_run_id_is_rejected_with_next_step(tmp_path):
-    """只给一头没法确定对比对象 —— 要说清"同时给 --from 与 --to"。"""
+    """只给一头没法确定对比对象 —— 要说清"同时给 --from 与 --to"。
+
+    **分两层断言**，因为这两件事的脆弱程度不同：
+
+    - 退出码与"下一步做什么"的**语义**：直接调 ``_pick_two``，不看渲染；
+    - CLI 这一层只断言退出码 2。
+
+    ``"--from" in result.output`` 这种写法红过一次：CI 的 Ubuntu runner 上 typer 会把
+    ``BadParameter`` 渲染进一个按终端宽度折行的面板，长消息里的 ``--from`` 会在
+    折行处被拆开，本地 Windows 又刚好放得下 —— 断言变成了"这一行放不放得下"。
+    消息文案归 ``_pick_two`` 管，就在 ``_pick_two`` 上验。
+    """
     cfg, db = _config(tmp_path)
     _seed(db, _payload("r1", started_at="2026-11-17T09:00:00+00:00"))
 
-    result = CliRunner().invoke(app, ["diff", "-c", str(cfg), "--from", "r1"])
+    from intranet_inspection.cli_diff import _pick_two
 
+    with StateStore(str(db)) as store:
+        with pytest.raises(typer.BadParameter) as excinfo:
+            _pick_two(store, "r1", None)
+    message = str(excinfo.value)
+    assert "--from" in message and "--to" in message, "错误消息要指出两个选项，而不是只说'参数不对'"
+    assert "最近两轮" in message, "同时要说清'都不给'时是什么行为"
+
+    result = CliRunner().invoke(app, ["diff", "-c", str(cfg), "--from", "r1"])
     assert result.exit_code == 2
-    assert "--from" in result.output and "--to" in result.output
 
 
 def test_unknown_run_id_in_pair_exits_two(tmp_path):

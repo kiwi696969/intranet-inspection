@@ -127,13 +127,21 @@ def test_report_command_is_registered():
     这个选项换成了 ``--out / --keep / --dry-run`` —— 报告固定产出 md + html 两份，
     没有"只出 json"这回事，保留一个假的 ``--format`` 只会让人以为能选。
     真正的端到端断言在 ``tests/test_cli_report.py``（跑引擎 + 落盘 + 矩阵）。
+
+    断言走 **Click 的命令对象**而不是 ``--help`` 的渲染文本：Rich 按终端宽度排版，
+    80 列下长选项名会被折行/截断，于是一个"选项有没有注册"的断言就变成了
+    "这一行放不放得下"。CI（Ubuntu runner）与本地 Windows 宽度不同，这条因此红过两次；
+    用 ``env={"COLUMNS": ...}`` 修不动 —— Console 宽度在 typer 构建命令时就定了。
     """
-    # 固定一个宽终端：Rich 会按终端宽度排版，窄宽度下长选项名所在列可能被折行/截断，
-    # 断言就从「选项有没有注册」变成「这一行放不放得下」。CI（Ubuntu runner）实测过
-    # 宽度 80 时 --out / --keep 取不到，本地 Windows 取得到，属于排版噪声不是缺陷。
-    r = runner.invoke(app, ["report", "--help"], env={"COLUMNS": "200"})
-    assert r.exit_code == 0
-    assert "--out" in r.stdout and "--keep" in r.stdout
+    import typer
+
+    command = typer.main.get_command(app).commands["report"]
+    names = {opt for param in command.params for opt in getattr(param, "opts", [])}
+
+    assert "--out" in names
+    assert "--keep" in names
+    r = runner.invoke(app, ["report", "--help"])
+    assert r.exit_code == 0, "帮助本身要能渲染出来，取不到选项不代表命令挂了"
 
 
 def test_unknown_command_fails():
