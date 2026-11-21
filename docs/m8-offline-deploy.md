@@ -178,7 +178,7 @@ inspect run -c config/site.yaml --no-fail-on-high
 |---|---|---|
 | 需要 Python | 需要 | **不需要**（已冻结） |
 | 需要源码树 | 需要（`tests/`、`tools/`） | 不需要 |
-| 检查范围 | 六项，含 **1060 条用例**、等保映射自检、打包复检 | 六项，含端到端一轮 + 回放一致 + 报告生成 |
+| 检查范围 | 六项，含**全量用例**（1251 条）、等保映射自检、打包复检 | 六项，含端到端一轮 + 回放一致 + 报告生成 |
 | 谁跑 | 开发者 / CI | 装机的人 |
 
 两者**故意重叠但不互相替代**：用例全绿证明"代码对"，装机自检证明"这份包装对了、
@@ -191,7 +191,7 @@ inspect run -c config/site.yaml --no-fail-on-high
 | 局限 | 具体到数字 | 怎么绕 |
 |---|---|---|
 | **平台绑定** | 本包只出 `linux-x86_64`；PyInstaller 产物不能跨 OS/架构 | 目标机是 Windows/ARM，就必须在对应平台上重跑 `build_offline.py` |
-| **glibc 下限** | 本包实测 **2.38**（Ubuntu 24.04 构建）。CentOS 7=2.17、RHEL 8=2.28、Ubuntu 20.04=2.31 都跑不了 | 在**最老的目标发行版**上构建（如 `centos:7` / `debian:10` 容器里跑同一个脚本），或在目标机用 venv 方案 |
+| **glibc 下限** | 本包实测 **2.38**（Ubuntu 24.04 构建）。Ubuntu 22.04=2.35、Ubuntu 20.04=2.31、RHEL 8=2.28、CentOS 7=2.17、麒麟 V10 / 统信 UOS（多在 2.28–2.31）**全部跑不了** | 在**最老的目标发行版**上构建（如 `centos:7` / `debian:10` 容器里跑同一个脚本），或在目标机用 venv 方案 |
 | **不是单文件** | `bin/` 是目录（约 35 MB，zip 17 MB） | 用 tar 保留权限位更稳 |
 | **首启稍慢** | 实测 `inspect version` 0.29–0.31 s，六项自检 0.68 s（onedir，页缓存冷时） | 无（比 onefile 每次解压快一个数量级） |
 | **`sed -i` 是 GNU 语法** | `install.sh` 在 macOS 上会报 `invalid option -- i` | Linux 目标机不受影响；macOS 上手工替换 `@APP@` |
@@ -215,3 +215,11 @@ inspect run -c config/site.yaml --no-fail-on-high
    就是为了让这种漂移在构建时红掉，而不是到现场。
 3. **`0 条` 对 `0 条` 的回放"一致"是假通过。** 空集合永远是自己的子集。
    自检里单独判了一条：真机一条结论都没有时，回放一致直接 FAIL。
+4. **glibc 下限由构建机决定，不由 PyInstaller 决定。** Ubuntu 24.04 上编译出来的
+   `libpython3.12.so` / `libcrypto.so.3` / `libexpat.so.1` / `libreadline.so.8` / `libsqlite3.so.0`
+   各自引用了 `__isoc23_strtol / strtoul / sscanf / wcstol` —— 那是 glibc **2.38** 才引入的
+   C23 兼容符号。而 `bin/inspect` 启动器本身只要 **2.14**，所以"只扫启动器"会得到一个
+   乐观到危险的结论（§8 已说明扫描必须覆盖 `_internal/`）。
+   **换 Python 小版本、加 `--exclude-module`、删掉 `_internal/` 里的库副本都解决不了**：
+   `libpython` 必须随包，它自己就带这批符号；而最小镜像里连 `libexpat.so.1` 都没有，
+   删了更起不来。唯一解是在更老的发行版上构建。

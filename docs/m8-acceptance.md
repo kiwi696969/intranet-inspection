@@ -50,9 +50,9 @@ python scripts/acceptance.py --quick  # 跳过 pytest，只跑其余五项（约
 | **M3** 预处理·哈希·状态缓存 | 一条构造的异常日志走完全链路并产出一条带分级的告警；改动过的文件报"内容修改"而非"新增" | `acceptance.py` 第 4 项（11 条带等级告警）；`test_diff_detects_modified` / `test_diff_detects_added_and_deleted` | 完成 |
 | **M4** 多线程巡检引擎 | 并发跑多检查项、单任务卡死不拖垮整轮、每类任务耗时可见、不得 `readlines()` 全量载入 | `runner.py:284` ThreadPool；`:578` timeout + `blocked_tasks()`；`TaskResult.duration_ms`；`grep -rn readlines src/` 零命中 | 完成 |
 | **M5** 证据链与快照回放 | 每条告警给出文件+行号+匹配片段+可复现命令；历史快照重放得一致结果 | 报告每条的 `Evidence`（`locations` / `raw_lines` / `reproduce`）；`acceptance.py` 第 5 项（真机 13 ↔ 回放 13，逐条指纹一致） | 完成 |
-| **M6** 等保映射与集成 | 一条命令完成"读配置→增量→告警→报告"，产出 HTML 与合规矩阵 | `inspect report -c <cfg>` 一次产出 md + html + json（三份都带矩阵）；`acceptance.py` 第 3、4 项全 PASS；`run` / `report` 的抑制口径已统一（局限 4 闭环） | **完成**（A 侧集成 11-20 收口；覆盖 4/10 是主动划范围，扩覆盖需 C 侧新规则） |
+| **M6** 等保映射与集成 | 一条命令完成"读配置→增量→告警→报告"，产出 HTML 与合规矩阵 | `inspect report -c <cfg>` 一次产出 md + html + json（三份都带矩阵）；`acceptance.py` 第 3、4 项全 PASS；`run` / `report` 的抑制口径已统一（局限 4 闭环） | **A 侧完成（11-20），里程碑未关**：验收项 7 条里 6 条 ✅，剩「覆盖数 4/10 → 5/10」等 C 落 `compliance.yaml`（方案见 `docs/a-m6-compliance-proposal.md`，B 已表态支持）。项目计划里 M6 仍为进行中，待 C 回复后一次改完 yaml + 三处断言 + 报告 §3 未覆盖清单 |
 | **M7** 测试与性能 | 覆盖率达标、10 万行耗时可接受、24h 无内存增长 | 覆盖率 94%（CI 门槛 90）；10 万行端到端 1.8 s（NFR-1.1 余量 30 倍）；增量 8.83%（NFR-1.3）；峰值 283 MB / 226 MB（NFR-1.4）；400 轮折算 169 KB/24h（NFR-2.2）。全部复跑命令与判据见 `docs/a-delivery-m7.md` | **完成**（A 侧口径。**NFR-1.4 余量只有 17 MB**，峰值随行数线性涨，三条改法在文档 §5.3 等 B / C 定） |
-| **M8** 交付与复盘 | 干净机器（无外网、无 Python）部署跑通 | 本文件 + `acceptance.py`；离线打包属 A 的 PyInstaller/venv 部分 | 进行中 |
+| **M8** 交付与复盘 | 干净机器（无外网、无 Python）部署跑通 | 本文件第六节：`env -i PATH=/nonexistent` 下 `inspect version` 正常、六项自检 6/6、报告三格式；`acceptance.py` 六项全 PASS | **A 侧验真通过（11-21，本机）**；**卡一处**：离线包 glibc 下限 2.38（`__isoc23_*` 符号），Ubuntu 22.04 / RHEL 8 / 麒麟 V10 装不上，需在更老发行版上重建（见 6.3） |
 
 ---
 
@@ -98,7 +98,7 @@ python scripts/acceptance.py --quick
 
 ## 四、已知局限（写全，别藏着）
 
-共 9 条：前 7 条是设计与格式的取舍，第 8 条是工具边界外，**第 9 条是判据待修订**（别把它说成"判不了"——`file_integrity` 一直在跑，缺的是「这条控制点算不算覆盖」的判据）。
+共 10 条：前 7 条是设计与格式的取舍，第 8 条是工具边界外，**第 9 条是判据待修订**（别把它说成"判不了"——`file_integrity` 一直在跑，缺的是「这条控制点算不算覆盖」的判据），**第 10 条是 M8 收口前必须解决的部署限制**。
 
 | # | 局限 | 影响 | 为什么这样 | 谁负责 |
 |---|---|---|---|---|
@@ -111,6 +111,7 @@ python scripts/acceptance.py --quick
 | 7 | **解析占 92% 耗时** | 10 万行分段 2863 ms（Windows）/ 1318 ms（Ubuntu），解析段 2604 / 1217 ms；引擎端到端 1755 / 1472 ms。分段之和大于端到端是正常的：③ 内部又读又解码了一遍 | 已做过两轮优化（−27%）；再往前要"引擎先按规则筛行"，属接口改动。**峰值内存也在这条线上**：283 MB（10 万行）→ 525 MB（20 万行），根因是 `Event.fields` 预填 12 键（契约换确定性），三条改法见 `docs/a-delivery-m7.md` §5.3 | A 决策 / B 实现 |
 | 8 | **等保 8.1.4.5/6/8/9/10 未覆盖** | 合规矩阵 4/10 | 属工具边界外（要杀软 API / TPM / CMDB / 取证工具 / 数据分级台账），已逐条登记原因与下一步 | C |
 | 9 | **等保 8.1.4.7（数据完整性）未覆盖 —— 判据待修订，方案已提** | 原先卡两处，其中②（`extras["baseline_path"]` 未注入）已在 11-15 修掉，`file_integrity` 现在能出真结论（demo 3 条：改/删 high、增 medium）。剩下的只是「要不要挂 8.1.4.7」的判据问题：原定论把标准里的「重要数据」窄化成「业务数据」，标准原文并无此限定 | A 已提修订方案 `docs/a-m6-compliance-proposal.md`：应挂 `8.1.4.7`（覆盖 4/10 → 5/10），并在报告写明取证范围只到 `baseline_paths` 实际登记的路径 | C（落 `compliance.yaml`）/ A（跟着改三处断言与渲染）|
+| 10 | **离线包只支持 glibc ≥ 2.38** | Ubuntu 22.04（2.35）、RHEL 8（2.28）、CentOS 7（2.17）、麒麟 V10 / 统信 UOS 全部装不上，启动即 `GLIBC_2.38 not found`；目前只有 Ubuntu 24.04 / Debian 13 及更新的发行版能跑 | **不是 PyInstaller 的选择，是构建机太新**：Ubuntu 24.04 的 gcc 把 `strtol` 一族重定向到 glibc 2.38 才引入的 `__isoc23_*` 符号，而 `libpython3.12.so` 必须随包、它自己也带这批符号 —— "删副本让目标机用自己的库"这条路不通（最小镜像里连 `libexpat` 都没有）。**唯一正解是换构建机** | B（构建）：在**目标机里最老的发行版**上跑同一个 `build_offline.py`，脚本不用改；A（验收）：重建后重跑第六节的 `env -i` 验真 |
 
 ---
 
@@ -142,10 +143,91 @@ python scripts/acceptance.py --quick
 
 ---
 
-## 六、交付物（云盘）
+## 六、M8 验收项验真：无 Python、无外网的机器上装一遍
 
-| 文件 | file_id | 说明 |
+M8 的验收原文只有一句：**干净机器（无外网、无 Python）部署跑通**。
+下面这轮不是"构建脚本自说自话"，是**把打好的 zip 解到另一个目录、清空环境变量、再装一遍**。
+
+### 6.1 怎么跑的
+
+```bash
+# 构建（在 WSL Ubuntu 24.04 / Python 3.12.3 / PyInstaller 6.22.3）
+python scripts/build_offline.py          # 冻结 22.8 s → 装配 → 换路径自证 → 出 zip
+
+# 验真（不是构建脚本做的，手工重来一遍）
+cd ~/clean-verify && unzip -q dist/intranet-inspection-0.1.0-linux-x86_64.zip
+cd intranet-inspection-0.1.0-linux-x86_64
+env -i PATH=/usr/bin:/bin HOME=$HOME sh deploy/install.sh   # ① 清空环境安装
+env -i PATH=/nonexistent ./bin/inspect version              # ② PATH 里没有 python 也能跑
+env -i PATH=/usr/bin:/bin ./bin/inspect selfcheck           # ③ 六项自检
+```
+
+`env -i` 是关键：不清环境的话，`PYTHONPATH`、`PYTHONHOME`、venv 的 `activate`
+只要有一个还在，冻结包"跑得起来"就证明不了它不依赖本机 Python。
+
+### 6.2 实测
+
+| 项 | 结果 |
+|---|---|
+| 包体积 | **76 个文件 / 36 MB**（zip 17.0 MB，md5 `13dac835…`）|
+| 安装位置 | `~/clean-verify/…`（与构建路径 `/mnt/c/…` 无关）|
+| `env -i PATH=/nonexistent ./bin/inspect version` | **`inspect 0.1.0`，退出码 0** —— 不依赖本机 Python |
+| 六项自检 | **6/6 PASS**（运行环境 / 规则装配 / 端到端 / 报告生成 / 回放一致 / 目录可写）|
+| 自检端到端 | 11 条结论（high 7 / medium 3 / low 1），完整性三态各 1 条，host 全为 `selfcheck-host` |
+| 回放一致 | 真机 11 ↔ 回放 11，指纹逐条一致 |
+| 靶场一轮 | 14 条（high 10 / medium 3 / low 1 / info 0）|
+| 报告 | md + html + json **三份同时产出**，html 24 KB |
+| 基线路径 | 构建期 `@APP@` → 装机展开，完整性三态未变形（5 个文件没有刷成 12 条假告警）|
+
+### 6.3 一个必须说清楚的硬限制：glibc ≥ 2.38
+
+`BUILD-INFO.txt` 写「glibc 下限 2.38」。这个数字是真的，但**它不是启动器的要求**：
+
+```
+bin/inspect                      → GLIBC_2.14
+bin/_internal/libpython3.12.so   → GLIBC_2.38   ← 5 个 __isoc23_* 符号
+bin/_internal/libcrypto.so.3     → GLIBC_2.38   ← __isoc23_strtol
+bin/_internal/libexpat.so.1      → GLIBC_2.38   ← __isoc23_strtoul
+bin/_internal/libreadline.so.8   → GLIBC_2.38   ← __isoc23_strtol
+bin/_internal/libsqlite3.so.0    → GLIBC_2.38   ← fmod
+```
+
+**根因是一个函数族**：`__isoc23_strtol / strtoul / sscanf / wcstol` 是 glibc **2.38** 才引入的
+C23 兼容符号。Ubuntu 24.04 的 gcc + 头文件会把 `strtol` 一族重定向到 `__isoc23_*`，
+于是所有在这台机器上编译的库都带上了 2.38 的符号引用。
+
+**这意味着什么**：
+
+| 目标发行版 | glibc | 能不能跑 |
 |---|---|---|
-| `intranet-inspection-integrated-v9.zip` | `amZOekyMhqjF` | 集成包（190 条目，md5 `7d0295fd…`）|
-| `B-交付说明（集成v9）.md` | `agczMUdXxIDG` | B 侧交付说明（含 4.1~4.33 全部变更记录）|
-| `intranet-inspection-C-M3M5-v7.zip` | `PkmvnIchdJdw` | C 侧最新（本包已合入其告警/报告/合规层）|
+| Ubuntu 24.04 / Debian 13 | 2.39 / 2.41 | ✅ |
+| Ubuntu 22.04 | 2.35 | ❌ `GLIBC_2.38 not found` |
+| Ubuntu 20.04 | 2.31 | ❌ |
+| RHEL 8 / Rocky 8 | 2.28 | ❌ |
+| CentOS 7 | 2.17 | ❌ |
+| 麒麟 V10 / 统信 UOS（多为 2.28–2.31）| — | ❌ |
+
+**绕不过去的部分**：`libpython3.12.so` 必须随包（目标机没有 Python），它自己就带 `__isoc23_*`，
+所以"删掉副本让目标机用自己的库"这条路不通 —— 而且这台最小镜像 `ldconfig -p` 里
+`libexpat / libreadline / libsqlite3` 压根没装，删了更起不来。
+
+**唯一正解**是换构建机：在**目标机里最老的那个发行版**上跑同一个 `build_offline.py`
+（`debian:10` 容器、`centos:7` 容器、或一台真实的老机器）。脚本本身不用改，
+它只负责冻结与装配，不负责决定下限。
+
+> 本轮没做这一步，因为当前环境（WSL Ubuntu 24.04）没有 sudo 密码拿不到 root，
+> 装不了 docker/debootstrap。**这是 M8 收口前的最后一个动作，不是可选项** ——
+> 否则"无 Python 部署跑通"这句话只在 glibc ≥ 2.38 的机器上成立，而要部署的机器大概率不满足。
+
+---
+
+## 七、交付物（云盘）
+
+| 文件 | 状态 | 说明 |
+|---|---|---|
+| `intranet-inspection-0.1.0-linux-x86_64.zip` | 已构建 | 离线部署包：**76 个文件 / 17.0 MB**，md5 `13dac835d9e45f20a9d5c68cc734d635`；**glibc ≥ 2.38**（见 6.3）|
+| 源码包（`git archive`） | 待打 | 主干 `40cc3e2`，打包复检 **225 条目 / 0 编译产物** |
+| `docs/` 全套 | 在库内 | 契约 v1.7、验收与复盘、答辩口述稿、离线部署、M4–M7 交付说明 |
+
+> 上一版这里列的是 `integrated-v9`（190 条目）/ `C-M3M5-v7` 等历史包，已随主干前进作废，
+> 不再列 —— 列着旧包比不列更容易让人拿错。云盘上的最终包以 M8 收口时上传的那一份为准。
