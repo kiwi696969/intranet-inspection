@@ -41,11 +41,11 @@ def write_pair(tmp_path: Path, builtin: dict, compliance: dict) -> tuple[Path, P
 # ------------------------------------------------------------------ 纯函数入口
 
 
-def test_repo_rules_pass_and_report_four_of_ten() -> None:
-    """当前仓库的真实文件应当通过，且覆盖 4/10（.1~.4）。"""
+def test_repo_rules_pass_and_report_five_of_eleven() -> None:
+    """当前仓库的真实文件应当通过，且覆盖 5/11（.1~.4 加 .7 数据完整性）。"""
     result = run_check(BUILTIN, COMPLIANCE)
     assert result.ok, result.errors
-    assert "覆盖 4/10" in result.matrix_text
+    assert "覆盖 5/11" in result.matrix_text
     assert len(result.rule_ids) == 12
     assert len(result.uncovered) == 6
 
@@ -93,16 +93,20 @@ def test_missing_clause_metadata_is_error(tmp_path: Path, builtin_doc: dict, com
     assert any("8.1.4.7" in e and "缺" in e for e in result.errors)
 
 
-def test_extra_clause_above_ten_is_warning_not_error(
+def test_extra_clause_out_of_range_is_warning_not_error(
     tmp_path: Path, builtin_doc: dict, compliance_doc: dict
 ) -> None:
-    """8.1.4.11 是二级模板才会有的「数据保密性」，三级误加应当提示但不算失败。"""
+    """8.1.4.12 超出三级的 11 个控制点，误加应当提示但不算失败。
+
+    原来这条用的是 8.1.4.11（当时认为三级只到 .10，.11 是二级模板多出来的）。
+    2026-11-21 改正后 .11 是自己人（个人信息保护），越界样例改用 .12。
+    """
     doc = yaml.safe_load(yaml.safe_dump(compliance_doc))
-    doc["clauses"]["8.1.4.11"] = {"title": "数据保密性", "summary": "三级没有这个控制点"}
+    doc["clauses"]["8.1.4.12"] = {"title": "越界控制点", "summary": "三级没有这个控制点"}
     b, c = write_pair(tmp_path, builtin_doc, doc)
     result = run_check(b, c)
     assert result.ok
-    assert any("8.1.4.11" in w for w in result.warnings)
+    assert any("8.1.4.12" in w for w in result.warnings)
 
 
 def test_matrix_text_comes_from_shared_module() -> None:
@@ -127,7 +131,7 @@ def test_cli_exit_zero_on_real_files() -> None:
     )
     assert result.exit_code == 0, result.output
     assert "自检通过" in result.output
-    assert "覆盖 4/10" in result.output
+    assert "覆盖 5/11" in result.output
 
 
 def test_cli_exit_one_on_error(tmp_path: Path, builtin_doc: dict, compliance_doc: dict) -> None:

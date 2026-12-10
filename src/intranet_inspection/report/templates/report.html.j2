@@ -182,6 +182,9 @@
   </table>
   <div class="note">判定口径：high 级命中 → 不符合；medium 级命中 → 部分符合；low / info 不计入判定。
   未覆盖 ≠ 不合格：那 6 个控制点本期拿不到证据，原因见下表。</div>
+  {% for row in matrix.rows %}{% if row.clause == "8.1.4.7" and row.covered %}
+  <p class="muted"><strong>8.1.4.7 的覆盖范围怎么读</strong>：等于 <code>targets.baseline_paths</code> 里实际登记的路径（当前是系统关键配置：<code>/etc/passwd</code>、<code>/etc/shadow</code>、<code>/etc/sudoers</code>、<code>/etc/ssh/*</code>、<code>/etc/cron.d</code>）。业务数据文件的完整性要等站点把对应目录纳入基线才有结论 —— <strong>挂上这条控制点不等于「数据完整性全覆盖」</strong>。</p>
+  {% endif %}{% endfor %}
   <h3>本期未覆盖的控制点</h3>
   <p class="muted">两个不同的问题：<strong>为什么现在做不到</strong>与<strong>要做什么才能覆盖</strong>。
     只写原因等于承认缺项；加上下一步，才是"有计划地划范围"。</p>

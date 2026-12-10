@@ -72,6 +72,11 @@ from .cli_diff import diff_command  # noqa: E402
 
 app.command(name="diff")(diff_command)
 
+# `inspect trust` —— 工具自身配置/规则文件的完整性台账（FR-3.5）
+from .cli_trust import trust_app  # noqa: E402
+
+app.add_typer(trust_app, name="trust")
+
 console = Console()
 
 VERSION = "0.1.0"

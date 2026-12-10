@@ -4,7 +4,7 @@
 
 1. :mod:`loader` —— 把 YAML 读成对象，并按 ``rule_id`` 把条款号**注入** ``Finding.compliance``
    契约 §二 写的是"compliance 由配置注入"，所以 checker 里不该出现条款号；
-2. :mod:`matrix` —— 把"10 个控制点 × 覆盖规则 × 本次命中"算成报告里那张合规矩阵。
+2. :mod:`matrix` —— 把"11 个控制点 × 覆盖规则 × 本次命中"算成报告里那张合规矩阵。
 
 >>> from intranet_inspection.compliance import load_compliance
 >>> cmap = load_compliance("rules/compliance.yaml")

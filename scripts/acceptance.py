@@ -17,6 +17,7 @@
 | 4 | 端到端：造靶场 → 出报告，14 条告警（10/3/1/0）+ 2 项未判定 | M6「一条命令完成全流程」 |
 | 5 | 快照回放与真机**逐条指纹一致** | M4/M5「可复盘」 |
 | 6 | 打包产物：无编译产物、条目数符合预期 | M8「交付物」 |
+| 7 | 两轮快照能对比，且「未判定」与「消失」分开 | FR-8.3（`inspect diff`）|
 
 ## 跑法
 
@@ -177,6 +178,49 @@ def check_replay_parity() -> Check:
     return Check("回放一致性", same, detail)
 
 
+def check_snapshot_diff() -> Check:
+    """FR-8.3：两轮快照要能对比，而且**「未判定」不能混进「消失」**。
+
+    这一步依赖端到端那一步已经跑过一轮（状态库里至少 1 份快照），这里再补一轮凑够两轮。
+    为什么不直接构造两份快照：这个脚本要验的是"用户照文档敲命令能不能得到结果"，
+    构造出来的快照验不到 CLI 的取数与会话键。
+    """
+    config = ROOT / "var" / "demo" / "config.yaml"
+    if not config.is_file():
+        return Check("两轮差异", False, "缺少 var/demo/config.yaml（端到端那项没跑成？）")
+
+    # 第二轮（第一轮由端到端那项产生）
+    second = _run(
+        [PYTHON, "-m", "intranet_inspection.cli", "report", "-c", str(config),
+         "--dry-run", "--no-fail-on-high", "--fresh"]
+    )
+    if second.returncode != 0:
+        return Check("两轮差异", False, f"补第二轮失败：{(second.stderr or second.stdout).strip()[:120]}")
+
+    result = _run([PYTHON, "-m", "intranet_inspection.cli", "diff", "-c", str(config)])
+    text = result.stdout or ""
+    if result.returncode != 0:
+        return Check("两轮差异", False, f"diff 退出码 {result.returncode}：{text.strip()[:120]}")
+
+    # 断言三件事：四态都在、条数行可解析、"未判定不计入消失"的提示在场
+    needed = ("新增", "消失（确认修复）", "等级变化", "未判定")
+    missing = [word for word in needed if word not in text]
+    if missing:
+        return Check("两轮差异", False, f"输出缺分节：{missing}")
+
+    counts = {}
+    for line in text.splitlines():
+        for name in ("新增", "消失（确认修复）", "等级变化", "未判定", "不变"):
+            if line.startswith(f"| {name} |") or line.startswith(f"| **{name}** |"):
+                digits = [ch for ch in line if ch.isdigit()]
+                counts[name] = int("".join(digits) or 0)
+    detail = "、".join(f"{k} {v}" for k, v in counts.items()) or "未解析到条数"
+    # 两轮之间问题集合不应变化：如果出现"消失"，要么真修好了，要么把未判定错算成消失
+    if counts.get("消失（确认修复）", 0) and not counts.get("未判定", 0):
+        return Check("两轮差异", False, f"出现「消失」但「未判定」为 0，口径可疑：{detail}")
+    return Check("两轮差异", True, detail)
+
+
 def check_package() -> Check:
     with tempfile.TemporaryDirectory() as tmp:
         output = Path(tmp) / "delivery.zip"
@@ -205,6 +249,7 @@ def main(argv: list[str] | None = None) -> int:
     checks.append(check_compliance())
     checks.append(check_end_to_end())
     checks.append(check_replay_parity())
+    checks.append(check_snapshot_diff())
     checks.append(check_package())
 
     width = max(len(item.name) for item in checks)

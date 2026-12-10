@@ -298,6 +298,75 @@ def freeze(build_python: str) -> Path:
     return dist / "inspect"
 
 
+def glibc_scan(binary: Path) -> dict:
+    """扫描整包，返回 ``{"floor", "source", "files"}``。
+
+    ``source`` 刻意写出来：``objdump``/``readelf`` 读的是**动态符号表的版本需求**（准），
+    没有这两件工具时退化成**字节扫描**（把二进制里的 ``GLIBC_x.y`` 字符串捞出来）。
+    字节扫描可能偏保守（捞到一张不再被引用的版本串），但**保守对交付是对的**：
+    报高了能催人换构建机，报低了就是客户现场 `GLIBC_x.y not found`。
+    """
+    targets = [binary]
+    internal = binary.parent / "_internal"
+    if internal.is_dir():
+        targets += [
+            path for path in sorted(internal.rglob("*")) if path.is_file() and ".so" in path.name
+        ]
+
+    per_file: dict[str, str] = {}
+    source = "unknown"
+    for path in targets:
+        found: set[str] = set()
+        for tool, flag in (("objdump", "-T"), ("readelf", "--dyn-syms")):
+            if shutil.which(tool) is None:
+                continue
+            result = run([tool, flag, str(path)], check=False)
+            found.update(re.findall(r"GLIBC_(\d+\.\d+(?:\.\d+)?)", result.stdout))
+            if found:
+                source = tool
+                break
+        if not found:
+            try:
+                blob = path.read_bytes()
+            except OSError:
+                continue
+            found.update(
+                match.decode("ascii", "ignore")
+                for match in re.findall(rb"GLIBC_(\d+\.\d+(?:\.\d+)?)", blob)
+            )
+            if found and source == "unknown":
+                source = "byte-scan"
+        if found:
+            best = max(found, key=_version_tuple)
+            try:
+                rel = path.relative_to(binary.parent).as_posix()
+            except ValueError:
+                rel = path.name
+            per_file[rel] = best
+
+    if not per_file:
+        return {"floor": "", "source": "unknown", "files": {}}
+    return {"floor": max(per_file.values(), key=_version_tuple), "source": source, "files": per_file}
+
+
+def _version_tuple(text: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in str(text).split(".") if part.isdigit())
+
+
+def glibc_exceeds(scan: dict, max_version: str) -> list[str]:
+    """返回违反上限的文件（空列表 = 达标）。
+
+    用元组比较而不是字符串：``"2.9" > "2.38"`` 在字符串比较里成立，在版本比较里不成立 ——
+    这个坑够隐蔽，值得单拎一个函数。
+    """
+    limit = _version_tuple(max_version)
+    return [
+        f"{path}（需要 GLIBC_{version}）"
+        for path, version in sorted(scan.get("files", {}).items())
+        if _version_tuple(version) > limit
+    ]
+
+
 def glibc_floor(binary: Path) -> str:
     """从二进制的符号版本里读出 glibc 下限。
 
@@ -310,28 +379,10 @@ def glibc_floor(binary: Path) -> str:
     `_internal/libpython3.12.so.1.0` 与随包带的 `libcrypto`/`libssl`。只看启动器
     会给出一个**乐观到危险**的数字。
     """
-    targets = [binary]
-    internal = binary.parent / "_internal"
-    if internal.is_dir():
-        targets += [
-            path
-            for path in internal.rglob("*")
-            if path.is_file() and (".so" in path.name or path.name.endswith(".so"))
-        ]
-
-    versions: set[tuple[int, ...]] = set()
-    for path in targets:
-        for tool, flag in (("objdump", "-T"), ("readelf", "--dyn-syms")):
-            if shutil.which(tool) is None:
-                break
-            result = run([tool, flag, str(path)], check=False)
-            found = re.findall(r"GLIBC_(\d+\.\d+(?:\.\d+)?)", result.stdout)
-            if found:
-                versions.update(tuple(int(part) for part in item.split(".")) for item in found)
-                break
-    if not versions:
-        return "未知（构建机没有 objdump/readelf）"
-    return ".".join(str(part) for part in max(versions))
+    scan = glibc_scan(binary)
+    if not scan["floor"]:
+        return "未知（没有 objdump/readelf，且字节扫描也没找到 GLIBC_ 版本串）"
+    return scan["floor"]
 
 
 # ------------------------------------------------------------------ 2. 装配
@@ -664,7 +715,8 @@ def write_build_info(bundle: Path, facts: dict[str, str], build_python: str) -> 
         f"构建环境  {platform.system()} {platform.machine()} / 构建脚本解释器 Python {platform.python_version()}",
         f"冻结解释器 Python {frozen_version or '未知'}（已随包，目标机不需要同名 Python）",
         f"冻结方式  PyInstaller {_pyinstaller_version()} --onedir（目标机无需 Python）",
-        f"glibc 下限 {glibc_floor(binary)}（由二进制符号版本实测，低于此版本会在启动时报 GLIBC_x.y not found）",
+        f"glibc 下限 {glibc_floor(binary)}（**实测**：扫 bin/ 与 _internal/*.so 的符号版本；"
+        "低于此版本会在启动时报 GLIBC_x.y not found）",
         f"体积      {size_mb:.1f} MB（{sum(1 for p in bundle.rglob('*') if p.is_file())} 个文件）",
         "",
         "构建期自证（换路径安装后实测）：",
@@ -712,6 +764,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-zip", action="store_true", help="只出目录，不打 zip")
     parser.add_argument("--keep-stage", action="store_true", help="保留 staging 目录")
     parser.add_argument("--python", default=None, help="用于冻结的解释器（缺省自动挑，必要时建 venv）")
+    parser.add_argument(
+        "--max-glibc",
+        default=None,
+        metavar="X.Y",
+        help=(
+            "允许的最高 glibc 下限（如 2.35）。实测超出即构建失败 —— "
+            "防止在 24.04 上打出来的包被当成能跑 22.04"
+        ),
+    )
     args = parser.parse_args(argv)
 
     build_python = ensure_build_python(args.python)
@@ -724,6 +785,22 @@ def main(argv: list[str] | None = None) -> int:
     dist = freeze(build_python)
     bundle = stage_bundle(dist)
     write_digests(bundle)
+
+    # glibc 下限是**构建机**决定的，不是 PyInstaller 选的。不在这里拦，它就会以
+    # BUILD-INFO 里一个数字的形式流到现场，然后在老发行版上变成 `GLIBC_x.y not found`。
+    scan = glibc_scan(bundle / "bin" / "inspect")
+    log(f"glibc 下限（实测，来源 {scan['source']}）：{scan['floor'] or '未知'}")
+    if args.max_glibc:
+        offenders = glibc_exceeds(scan, args.max_glibc)
+        if offenders:
+            log(f"超过 --max-glibc {args.max_glibc}，构建中止：")
+            for item in offenders:
+                log(f"  - {item}")
+            log(
+                "修法：在 glibc 更老的机器/容器里重建（脚本本身不决定下限），"
+                "或把这些库从 _internal 里排除后重测。"
+            )
+            return 2
 
     facts: dict[str, str] = {}
     if args.no_verify:

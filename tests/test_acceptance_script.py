@@ -41,6 +41,7 @@ def test_all_pass_exits_zero(monkeypatch, capsys):
     monkeypatch.setattr(module, "check_compliance", lambda: module.Check("等保", True, "12 映射"))
     monkeypatch.setattr(module, "check_end_to_end", lambda: module.Check("端到端", True, "11 条"))
     monkeypatch.setattr(module, "check_replay_parity", lambda: module.Check("回放", True, "一致"))
+    monkeypatch.setattr(module, "check_snapshot_diff", lambda: module.Check("两轮差异", True, "不变 16"))
     monkeypatch.setattr(module, "check_package", lambda: module.Check("打包", True, "191 条目"))
     monkeypatch.setattr(module, "check_pytest", lambda: module.Check("用例", True, "1013 passed"))
 
@@ -56,6 +57,7 @@ def test_any_failure_exits_one_and_names_it(monkeypatch, capsys):
     monkeypatch.setattr(module, "check_compliance", lambda: module.Check("等保", True, "ok"))
     monkeypatch.setattr(module, "check_end_to_end", lambda: module.Check("端到端", False, "只出了 3 条"))
     monkeypatch.setattr(module, "check_replay_parity", lambda: module.Check("回放", True, "一致"))
+    monkeypatch.setattr(module, "check_snapshot_diff", lambda: module.Check("两轮差异", True, "ok"))
     monkeypatch.setattr(module, "check_package", lambda: module.Check("打包", True, "ok"))
     monkeypatch.setattr(module, "check_pytest", lambda: module.Check("用例", True, "ok"))
 
@@ -75,7 +77,8 @@ def test_quick_mode_skips_pytest(monkeypatch):
 
         return _inner
 
-    for name in ("check_rules", "check_compliance", "check_end_to_end", "check_replay_parity", "check_package"):
+    for name in ("check_rules", "check_compliance", "check_end_to_end", "check_replay_parity",
+                 "check_snapshot_diff", "check_package"):
         monkeypatch.setattr(module, name, _mark(name))
     monkeypatch.setattr(module, "check_pytest", _mark("pytest"))
 
@@ -104,3 +107,40 @@ def test_rules_check_requires_twelve(monkeypatch):
     )
     check = module.check_rules()
     assert check.ok is False and "2 条" in check.detail
+
+
+def test_seventh_check_is_registered():
+    """第 7 项必须在主流程里跑；只写函数不接进 `main()` 等于没加。
+
+    2026-11-18 踩过一次：加了 `check_snapshot_diff` 却漏了打桩，交付包（无 `var/`）
+    解包后这条用例才红 —— 本地有 `var/demo` 所以一直绿。
+    """
+    module = _load()
+    assert hasattr(module, "check_snapshot_diff")
+
+    called: list[str] = []
+
+    def _stub(name):
+        def _inner():
+            called.append(name)
+            return module.Check(name, True, "ok")
+
+        return _inner
+
+    import pytest as _pytest  # 局部导入：本文件其它用例用 monkeypatch，这里直接打桩
+
+    original = {
+        name: getattr(module, name)
+        for name in ("check_pytest", "check_rules", "check_compliance",
+                     "check_end_to_end", "check_replay_parity",
+                     "check_snapshot_diff", "check_package")
+    }
+    try:
+        for name in original:
+            setattr(module, name, _stub(name))
+        assert module.main([]) == 0
+    finally:
+        for name, func in original.items():
+            setattr(module, name, func)
+
+    assert "check_snapshot_diff" in called, "第 7 项没被 main() 调用"

@@ -220,14 +220,14 @@ def minimal_pair(
     schema_builtin: str = "rule.v1",
     schema_comp: str = "compliance.v1",
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """10 个控制点 + 1 条规则的最小合法对，缺陷由参数局部注入。"""
+    """11 个控制点 + 1 条规则的最小合法对，缺陷由参数局部注入。"""
     builtin = {"schema": schema_builtin, "rules": [{"id": "r1", "enabled": True}, *(extra_rules or [])]}
     comp = {
         "schema": schema_comp,
         "standard": "GB/T 22239-2019",
         "level": "三级",
         "clauses": clauses
-        or {f"8.1.4.{i}": {"title": f"控制点{i}"} for i in range(1, 11)},
+        or {f"8.1.4.{i}": {"title": f"控制点{i}"} for i in range(1, 12)},
         "mapping": mapping if mapping is not None else {"r1": {"clauses": ["8.1.4.1"]}},
     }
     return builtin, comp

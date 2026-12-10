@@ -17,7 +17,7 @@ A 2026-11-12 的定论：这段逻辑**进 CI 要跑**，就不该留在 ``tools
    但说不出为什么，验收时会被追问）
 
 矩阵排版复用 :mod:`intranet_inspection.compliance.matrix` —— 与报告里那张表**同一份代码**。
-两边各写一份的话，CI 说"覆盖 4/10"而报告说"覆盖 5/10"，没人能解释差在哪。
+两边各写一份的话，CI 说"覆盖 5/11"而报告说"覆盖 6/11"，没人能解释差在哪。
 """
 
 from __future__ import annotations
@@ -33,11 +33,11 @@ from rich.console import Console
 from .compliance import UNCOVERED_NEEDS, UNCOVERED_REASONS, build_matrix, load_compliance
 
 CLAUSE_PREFIX = "8.1.4"
-CLAUSE_COUNT = 10
+CLAUSE_COUNT = 11
 
 compliance_app = typer.Typer(
     name="compliance",
-    help="等保映射自检与覆盖矩阵（三级安全计算环境 8.1.4.1~8.1.4.10）",
+    help="等保映射自检与覆盖矩阵（三级安全计算环境 8.1.4.1~8.1.4.11）",
     no_args_is_help=True,
 )
 console = Console()
@@ -127,14 +127,14 @@ def run_check(
                 "（引擎会以规则 id 为准，但这份配置已自相矛盾，请清掉手写的 rule_id）"
             )
 
-    # 条款号连续：三级安全计算环境就是 10 个控制点，少一个是漏抄、多一个是编的
+    # 条款号连续：三级安全计算环境是 11 个控制点（8.1.4.1~8.1.4.11），少一个是漏抄、多一个是编的
     expect = [f"{prefix}.{i}" for i in range(1, count + 1)]
     for cid in expect:
         if cid not in clauses:
             err(f"条款元数据缺 {cid}")
     for cid in clauses:
         if cid not in expect:
-            warn(f"条款 {cid} 不在 {prefix}.1~.{count} 范围内，确认是否误加（三级没有「数据保密性」）")
+            warn(f"条款 {cid} 不在 {prefix}.1~.{count} 范围内，确认是否误加（三级 8.1.4 共 11 个控制点）")
 
     for rid, entry in mapping.items():
         referenced = entry.get("clauses") or []
@@ -195,7 +195,7 @@ def check(
         Path("rules/compliance.yaml"), "--compliance", "-c", help="等保映射文件（C 维护）"
     ),
     prefix: str = typer.Option(CLAUSE_PREFIX, help="控制点编号前缀"),
-    count: int = typer.Option(CLAUSE_COUNT, help="控制点数量（三级为 10）"),
+    count: int = typer.Option(CLAUSE_COUNT, help="控制点数量（三级为 11）"),
     quiet_warnings: bool = typer.Option(False, "--quiet-warnings", "-q", help="只报错误"),
 ) -> None:
     """双向核对映射与规则，并打印合规覆盖矩阵。

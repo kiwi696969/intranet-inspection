@@ -77,9 +77,9 @@ def test_report_reflects_the_engine_result(config_path: Path) -> None:
 
 
 def test_report_includes_compliance_matrix(config_path: Path) -> None:
-    """合规矩阵进了报告：覆盖 4/10，不是空表。"""
+    """合规矩阵进了报告：覆盖 5/11，不是空表。"""
     outcome = run_report(str(config_path))
-    assert outcome.clauses == 10
+    assert outcome.clauses == 11
     assert 0 < outcome.covered < outcome.clauses
     text = outcome.paths["markdown"].read_text(encoding="utf-8")
     assert "等保合规矩阵" in text

@@ -139,7 +139,7 @@ def test_report_shows_compliance_matrix_and_uncovered_reasons(bundle, cmap) -> N
     matrix = build_matrix(cmap, [alert.finding for alert in bundle.alerts], enabled_rule_ids=["ssh_brute_force", "file_integrity"])
     text = render_markdown(build_context(bundle, matrix=matrix, cmap=cmap))
     assert "等保合规矩阵" in text
-    assert "覆盖 3/10 个控制点" in text
+    assert "覆盖 4/11 个控制点" in text
     assert "本期未覆盖的控制点" in text
     assert "需接入防病毒软件状态查询" in text
     # 数值顺序，不是字符串顺序
@@ -285,7 +285,7 @@ def test_json_report_is_machine_readable(tmp_path: Path, bundle, cmap) -> None: 
 
     assert set(data) == {"meta", "extra", "compliance", "report"}
     assert data["meta"]["host"]
-    assert data["compliance"]["total"] == 10
+    assert data["compliance"]["total"] == 11
     report = data["report"]
     assert report["total"] == bundle.total
     # 证据链要完整：报告最核心的价值就是"这条结论凭什么"
@@ -322,3 +322,32 @@ def test_json_report_has_no_derived_totals(tmp_path: Path, bundle, cmap) -> None
     paths = write_reports(bundle, tmp_path, matrix=build_matrix(cmap), cmap=cmap, stem="r")
     meta = json.loads(paths["json"].read_text(encoding="utf-8"))["meta"]
     assert not any(key.endswith("_count") for key in meta)
+
+
+def test_uncovered_section_never_lists_a_covered_clause(bundle, cmap) -> None:  # noqa: ANN001
+    """矩阵判「已覆盖」的条款，不许同时出现在 §3.1 的未覆盖清单里。
+
+    2026-11-20 A 与 B 提的正是这个形状：§3 矩阵第 7 行写「8.1.4.7 本期未覆盖」，
+    而 §4 明细里 `file_integrity` 命中 2 条（关键文件被改/被删，high）。把 .7 挂上之后，
+    如果只改 `compliance.yaml` 不改渲染，矛盾会从「矩阵 vs 明细」原样挪到「矩阵 vs 未覆盖节」——
+    这一条把两头都钉住，谁改漏了都红。
+    """
+    matrix = build_matrix(cmap, [alert.finding for alert in bundle.alerts])
+    text = render_markdown(build_context(bundle, matrix=matrix, cmap=cmap))
+
+    head, tail = text.split("### 3.1 本期未覆盖的控制点", 1)
+    section = tail.splitlines()
+    kept = []
+    for line in section:
+        if line.startswith("## "):
+            break
+        kept.append(line)
+    body = chr(10).join(kept)
+
+    for row in matrix.rows:
+        if row.covered:
+            assert f"| {row.clause.id} |" not in body, (
+                f"{row.clause.id} 已由 {'、'.join(row.rules)} 覆盖，却仍列在「本期未覆盖」清单里"
+            )
+    for row in matrix.uncovered:
+        assert f"| {row.clause.id} |" in body, f"{row.clause.id} 未覆盖，却没进 §3.1 清单"

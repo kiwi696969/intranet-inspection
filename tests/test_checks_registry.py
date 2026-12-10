@@ -339,7 +339,7 @@ def test_compliance_yaml_covers_every_rule():
     missing = sorted(rule_ids - set(mapping))
     assert missing == [], f"这些规则没有等保映射（报告会落到「未映射」区）：{missing}"
 
-    expected_clauses = {f"8.1.4.{i}" for i in range(1, 11)}
+    expected_clauses = {f"8.1.4.{i}" for i in range(1, 12)}
     missing_clauses = sorted(expected_clauses - set(clauses))
     assert missing_clauses == [], f"条款标题缺这些（矩阵里会显示 ? ）：{missing_clauses}"
 

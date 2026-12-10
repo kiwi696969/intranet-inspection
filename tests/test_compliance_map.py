@@ -41,14 +41,19 @@ def finding(rule_id: str, level: Severity = Severity.HIGH, subject: str = "10.0.
 # ------------------------------------------------------------------ 条款元数据
 
 
-def test_third_level_has_exactly_ten_control_points(cmap: ComplianceMap) -> None:
-    assert set(cmap.clauses) == {f"8.1.4.{i}" for i in range(1, 11)}
+def test_third_level_has_exactly_eleven_control_points(cmap: ComplianceMap) -> None:
+    assert set(cmap.clauses) == {f"8.1.4.{i}" for i in range(1, 12)}
 
 
-def test_data_confidentiality_is_not_a_third_level_clause(cmap: ComplianceMap) -> None:
-    """三级安全计算环境没有「数据保密性」，别照二级模板补出 8.1.4.11。"""
-    assert "8.1.4.11" not in cmap.clauses
-    assert "保密性" not in "".join(c.title for c in cmap.clauses.values())
+def test_data_confidentiality_is_a_third_level_clause(cmap: ComplianceMap) -> None:
+    """8.1.4.8 数据保密性**是**三级控制点，8.1.4.11 是个人信息保护。
+
+    这条用例原来是反的（断言「三级没有数据保密性、别补出 8.1.4.11」），依据是 11-08
+    那次核对 —— 那次核的是转载件且没回访原文。2026-11-21 按 GB/T 22239-2019 原文改正：
+    三级 8.1.4 共 11 个控制点，.8 数据保密性 / .9 数据备份恢复 / .10 剩余信息保护 / .11 个人信息保护。
+    """
+    assert cmap.clause("8.1.4.8").title == "数据保密性"
+    assert cmap.clause("8.1.4.11").title == "个人信息保护"
 
 
 def test_titles_match_the_standard(cmap: ComplianceMap) -> None:
@@ -74,9 +79,13 @@ def test_unmapped_rule_returns_empty_not_raise(cmap: ComplianceMap) -> None:
     assert cmap.clauses_for("data_source_missing") == []
 
 
-def test_file_integrity_does_not_claim_data_integrity(cmap: ComplianceMap) -> None:
-    """A 2026-11-08 定论：基线只含系统关键文件，不构成 8.1.4.7 的取证手段。"""
-    assert "8.1.4.7" not in cmap.clauses_for("file_integrity")
+def test_file_integrity_claims_data_integrity_but_not_audit(cmap: ComplianceMap) -> None:
+    """2026-11-21 改判：8.1.4.7 b）自己列举了「鉴别数据、重要配置数据」，基线里正是这些。
+
+    旧口径（11-08）把标准里的「重要数据」窄化成「业务数据」，据此判不挂 —— 原文没有这个限定。
+    8.1.4.3 c）仍然不挂：那条要的是审计记录自身的保护与备份，而基线里没有 /var/log。
+    """
+    assert "8.1.4.7" in cmap.clauses_for("file_integrity")
     assert "8.1.4.3" not in cmap.clauses_for("file_integrity")
 
 
@@ -134,22 +143,27 @@ def test_load_rejects_unknown_schema(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------- 矩阵
 
 
-def test_matrix_covers_four_of_ten(cmap: ComplianceMap) -> None:
+def test_matrix_covers_five_of_eleven(cmap: ComplianceMap) -> None:
+    """5/11：.1~.4 加 .7。分母 11 是标准原文的控制点数，不是 10。
+
+    11-08 那版漏了 8.1.4.8 数据保密性、后三条各错位一格，覆盖数当时报的是 4/10。
+    2026-11-21 按原文改正后分母变 11，加上 .7 得 5 —— 不是覆盖变多，是分母修对了。
+    """
     matrix = build_matrix(cmap)
-    assert matrix.total == 10
-    assert matrix.covered_count == 4
-    assert matrix.summary_line() == "覆盖 4/10 个控制点"
+    assert matrix.total == 11
+    assert matrix.covered_count == 5
+    assert matrix.summary_line() == "覆盖 5/11 个控制点"
 
 
 def test_matrix_rows_follow_numeric_order(cmap: ComplianceMap) -> None:
     """字符串排序会得到 8.1.4.1、8.1.4.10、8.1.4.2 —— 报告里看着像漏了中间几条。"""
     ids = [row.clause.id for row in build_matrix(cmap).rows]
-    assert ids == [f"8.1.4.{i}" for i in range(1, 11)]
+    assert ids == [f"8.1.4.{i}" for i in range(1, 12)]
 
 
 def test_every_uncovered_clause_explains_why(cmap: ComplianceMap) -> None:
     uncovered = [row.clause.id for row in build_matrix(cmap).uncovered]
-    assert uncovered == ["8.1.4.5", "8.1.4.6", "8.1.4.7", "8.1.4.8", "8.1.4.9", "8.1.4.10"]
+    assert uncovered == ["8.1.4.5", "8.1.4.6", "8.1.4.8", "8.1.4.9", "8.1.4.10", "8.1.4.11"]
     assert all(UNCOVERED_REASONS.get(cid) for cid in uncovered)
 
 
