@@ -42,10 +42,11 @@ compliance check                                覆盖 5/11；规则 12 / 映射
 inspect trust verify --delivery --fail-on missing   工具自身文件与台账一致
 scripts/acceptance.py --quick                   六项全 PASS；打包复检 239 条目
 scripts/package.py                              239 条目（含本文档），无编译产物
+GitHub Actions（main @ 7520c2a）                3.10 / 3.12 均 success，新增两道闸首跑通过
 ```
 
 ## 五、仍然没闭环的
 
-- **GitHub 推送**：本地已提交，远端 `main` 待推（PAT 过期问题未解；以本地 commit / 交付包为准）。
+- ~~GitHub 推送~~：已推（`main` 与 `b-v12` 均为 `7520c2a`，CI 通过）。注：改 `.github/workflows/ci.yml` 需要 PAT 带 `workflow` scope。
 - **离线包 glibc ≥ 2.38**：B 已用 `--max-glibc` 拦住误标，但真要支持 22.04 / 麒麟 / 统信，仍需要一台 glibc ≤ 2.35 的构建机。
 - **章节闸只守登记过的文档**：没有做「`docs/` 下所有 `.md` 必须登记」的自动发现；`WATCHED` 仍是显式清单，新增文档不会自动进快照。

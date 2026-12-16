@@ -1,7 +1,7 @@
 {
   "version": 1,
   "algorithm": "sha256",
-  "created_at": "2026-12-16T10:23:52.572031+00:00",
+  "created_at": "2026-12-16T11:35:13.259342+00:00",
   "root": "C:/Users/huawei/WorkBuddy/2026-11-04-19-25-51/intranet-inspection",
   "entries": {
     "README.md": "c90c964123615b663ef0bb16637fcbbf2f7edcf4b0a82222078abc951f6425a9",
@@ -16,7 +16,7 @@
     "docs/a-merge-b-v2.0.md": "fed39bbe8a6603fb1a9b61a956fa4addfd01b20ed7a3ae2bd55e440df28b7bff",
     "docs/a-merge-b-v3.1.md": "670297d0f67e921bb8c9b3e5c88cadca17d8e0e2bf8175eb6fed7155bd40b088",
     "docs/a-merge-v16.md": "dbdd60d587251972c0f0093aa4619efa9f24da5ddeda47318629a13afae93290",
-    "docs/a-merge-v23.md": "49cd4f4630ae1c84c9735ae2f8104f92bc57ebfa56f4c71b5270f27cfd1b02f0",
+    "docs/a-merge-v23.md": "1dbddab80f057223501e47bbb44b9968c7c77c60b856994dc90cf11028680f1a",
     "docs/a-review-b-v1.4.md": "4d9a5675dc3f53f5fea34ffab1ed5dbe7b808a3a8d5b5a729762ecc31f34d9a8",
     "docs/alert-severity.md": "82bbd6d38ff20a6ea0da7f0c355336ed41afa0230ce2d71cf4107ad36b6cbd86",
     "docs/b-delivery.md": "99b12146a0ab64284a0d790b4199b2aeb09e477597634f416dd1a6485c7ea72e",
@@ -39,7 +39,7 @@
     "docs/m8-acceptance.md": "7052f7befd52622b26e3007629ed4004005d4a2a11e0b8d3cf3b399d2865c98b",
     "docs/m8-defense-script.md": "e853add509a8fc1e75f8acd3c1c491aa6127eb6b6d0c33b117fee9bb14e133bf",
     "docs/m8-offline-deploy.md": "714561b93b117a6aef62f33452cf935a32008022065f7652988c1f89e6948f2f",
-    "docs/m8-product-readiness.md": "3c1800a3af7e0ee92a8300fff2c97f541e87ef5cc28f9c4858bef56d0736f5a9",
+    "docs/m8-product-readiness.md": "a35a615717139ae2e166f29d27a13439ab3bce6e3dd09b6828476f38d0be1580",
     "docs/proposals/contract-read-bytes.md": "5aa65fc00d3783d52205ddbcd58f87135019cb07c487a24daea2832bc6ad54d2",
     "docs/proposals/contract-track-source.md": "cea9c073c9275d7b292391a114d2bf27ce9a794a538850a7f64c4d7ed2cc4fa9",
     "docs/requirements.md": "ca70c6009c6dee861646c1f991106301e2bdb8b4bd041c3f0a8af544409165bb",
