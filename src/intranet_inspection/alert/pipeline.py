@@ -221,6 +221,27 @@ class AlertPipeline:
             items.extend(source_items)
         items = escalate_unreadable(items, coverage)
 
+        # 跨资产扩散 —— ``+1 spread`` 因子的输入。
+        #
+        # ``Finding.host`` 从契约 v1.1 起就进了指纹（多主机归集时同一规则在同一台机
+        # 不算两次），但定级输入一直没接上它：``FindingContext.affected_assets``
+        # 默认 1，于是 ``severity.py`` 里 ``affected_assets >= spread_threshold``
+        # 那条分支**永远不触发** —— 定级函数写了、单测也直接喂了 9，流水线从不喂。
+        # 这种行为（判据存在但没有输入）和"配置存在但从没生效"是同一类问题：
+        # 单测全绿，集成路径是死的。
+        #
+        # 口径：**同一 rule_id 命中的不同主机数**。
+        #  - 不是 finding 条数：一台机上同一规则命中 12 次仍是 1 个资产，那是
+        #    ``occurrences``（持续出现）该管的事，混在一起会把"打一个点很凶"
+        #    说成"打了很多点"；
+        #  - 也不是全部 finding 的主机数：两条不相干的规则不该互相抬级。
+        #
+        # 单机巡检所有 host 都是默认值 ``localhost``，每个 rule 的计数恒 1，
+        # 既有判定一条都不变 —— 这个因子只在真正多主机归集时才有值。
+        hosts_by_rule: dict[str, set[str]] = {}
+        for item in (*items, *inherited_items):
+            hosts_by_rule.setdefault(item.rule_id, set()).add(item.host)
+
         states = self.store.load() if self.store is not None else {}
 
         alerts: list[Alert] = []
@@ -232,6 +253,7 @@ class AlertPipeline:
                 base_severity=finding.level,
                 asset_criticality=self.asset_criticality,
                 occurrences=(previous.occurrences + 1) if previous else 1,
+                affected_assets=len(hosts_by_rule.get(finding.rule_id, ())) or 1,
             )
             result = evaluate_severity(ctx, self.policy)
             decision = decide(
@@ -294,6 +316,7 @@ class AlertPipeline:
                 base_severity=finding.level,
                 asset_criticality=self.asset_criticality,
                 occurrences=1,
+                affected_assets=len(hosts_by_rule.get(finding.rule_id, ())) or 1,
             )
             graded = evaluate_severity(ctx, self.policy)
             suppressed.append(

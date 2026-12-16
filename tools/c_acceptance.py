@@ -371,6 +371,9 @@ def main(argv: list[str] | None = None) -> int:
         cmap=cmap,
         host="demo-host（样本树）",
         extra={"note": "演示环境：日志来自 tests/fixtures/logs，目标机为 var/demo/target"},
+        # 报告 §3 那句「覆盖范围」要印实际登记的路径。不传的话模板不会断言条数
+        # （曾经印出「本次共 0 条」，把"没传下来"说成"没登记"，是一句假话）。
+        baseline_paths=list(getattr(loaded.app.targets, "baseline_paths", ()) or ()),
     )
 
     print("== 6/6 冷静期复跑 + 自检 ==")

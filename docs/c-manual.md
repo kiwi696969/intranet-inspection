@@ -3,7 +3,7 @@
 | 项目 | 内容 |
 |---|---|
 | 对应计划 | **M8 第 8 周 · 交付与复盘** 中的「用户手册」「等保合规说明」两项 |
-| 适用版本 | 与 B 的 `intranet-inspection-integrated-v16` 同版（C 侧 `alert/` `report/` `compliance/` 三个目录在该包基础上增补，见《变更记录》第 11 节）；本手册描述的行为均有对应用例（见《测试报告》）|
+| 适用版本 | 与 B 的 `intranet-inspection-integrated-v23` 同版（235 条目，对应主干 A 的 `851a41a`；C 侧改动见《变更记录》第 14 节）。本手册描述的行为均有对应用例（见《测试报告》）|
 | 读者 | 部署方（要装、要配、要看报告的人），不是改代码的人 |
 | 平台 | 开发与实测在 Windows 11 + Python 3.13 完成；Linux 上除权限类结论更可信外，行为一致 |
 
@@ -183,6 +183,10 @@ report:
 | `inspect report -c cfg.yaml --fresh` | 现场跑一轮再出报告（要投递也走这条） | 现在就想要一份新报告 |
 | `inspect report -c cfg.yaml --run <id>` | 回放指定轮次 | 复盘某一次 |
 | `inspect compliance check` | 映射与规则双向核对，打印合规覆盖矩阵 | 改完映射后自检 |
+| `inspect diff` | 比最近两轮的快照，给「新增 / 消失 / 等级变化 / 未判定」 | 想看"问题到底少了没有" |
+| `inspect trust verify` | 规则与配置文件有没有被别人改过（台账比对） | 交接、上线前 |
+| `inspect baseline export/import` | 基线打包带走 / 在另一台机器上恢复 | 离线比对、靶场搬家 |
+| `inspect daemon` | 按周期反复巡检（替代手写 `while true`） | 长期挂着的机器 |
 
 **几条命令的判定逻辑完全同源**：`run --report` 内部调的是 `cli_report.report_from_result()`，
 它只是报告链路共用的那个 `_render()` 的薄壳 —— 报告层的正文只有一份实现。
@@ -221,6 +225,18 @@ inspect report -c cfg.yaml --no-fail-on-high   # 有高危也返回 0（手工�
 ### 4.3 守护模式
 
 ```bash
+inspect daemon -c cfg.yaml -i 300            # 每 5 分钟一轮，改配置不用重启
+inspect daemon -c cfg.yaml -i 5m --max-rounds 3   # 只跑 3 轮，演练用
+```
+
+`daemon` 与手写循环的差别有三处，都是踩过的坑：**每轮开始前比配置与规则文件的 mtime**，
+改了自动重载；**重载失败保留上一份可用配置继续跑**（凌晨改坏一个字母不该让巡检停掉）；
+**"有高危"不进退出码**（守护进程按 1 退出会被 systemd 反复重启）。退出码：`0` 正常停止 /
+`3` 连续失败到上限（配置一直坏、磁盘满）/ `130` 被强制中断。
+
+只跑一次、不想常驻的场合，手写循环也行：
+
+```bash
 # 每 5 分钟一轮；keep 在配置里设了 30
 while true; do inspect report -c cfg.yaml --no-fail-on-high; sleep 300; done
 ```
@@ -240,7 +256,15 @@ inspect state show                        # 看去重记忆与增量缓存
 inspect state reset                       # 清空（清完下一轮会把老问题当新问题重发一遍）
 inspect baseline show -c cfg.yaml         # 看当前基线
 inspect baseline accept -c cfg.yaml       # 确认变更并重置（文件完整性校验用）
+inspect baseline paths -c cfg.yaml /etc/ssh   # 预览一组路径会展开成哪些文件
+inspect baseline export -o base.json      # 导出成带校验的可移植包
+inspect baseline import base.json         # 在另一台机器上恢复（已存在基线时须 --force）
 ```
+
+**基线不要手工拷 `baseline.json`**。三种拷法都会伪装成真告警：拷到一半断了、
+编辑器另存成 UTF-16、包里被人改了一条 digest —— 它们都不报错，只会在比对时表现为
+「文件跟基线不一致」，于是假告警被当成真问题。`export` 出的包带规范化 sha256，
+`import` 先验再落盘；`--force` 覆盖已有基线等于把历史告警一次清零，所以默认**拒绝覆盖**。
 
 `file_integrity` 依赖基线。**没有基线时它恒为 0 条** —— 报告 §1.2 会把这种 0 标成
 「无法判定」而不是「已执行」，因为"没配基线"和"文件没被改"在数字上完全一样。
@@ -254,6 +278,40 @@ inspect checkers
 12 条规则：`ssh_brute_force` `ssh_root_login` `sudo_failure` `suid_unexpected`
 `world_writable_sensitive` `uid_zero_account` `sshd_weak_config` `cron_suspicious`
 `file_integrity` `web_scan_detect` `sql_injection` `web_login_bruteforce`。
+
+### 4.6 两轮差异：`inspect diff`
+
+```bash
+inspect diff                                   # 最近两轮
+inspect diff --from <id> --to <id>             # 指定两轮（给反了按时间自动纠正）
+inspect diff --all                             # 连"不变"也列
+inspect diff --json -o diff.json               # 机器读
+```
+
+五态分拣：**新增 / 消失（确认修复）/ 等级变化 / 未判定 / 不变**。三条硬规矩，都是为了让
+"变好"这两个字站得住：
+
+| 情况 | 天真实现会写 | 实际写法 |
+|---|---|---|
+| 两轮的指纹算法或快照结构不同 | 旧的全都"消失"、新的全都"新增" | 整份**不可比**，明细为空，退出码 **2** |
+| 上一轮有、这一轮该规则 `timeout` / `blocked` | 「已修复」 | **未判定**（没跑 ≠ 没问题）|
+| 上一轮有、这一轮的日志源 `missing` | 「已修复」 | **未判定**（跑完了，但读的是空日志）|
+
+一句话：**未判定永不计入消失**。所以「消失 3」是真的修好了 3 条，「未判定 2」只是这两条没查成。
+
+### 4.7 工具自身台账：`inspect trust`
+
+```bash
+inspect trust accept                  # 把当前规则与配置记成台账
+inspect trust verify                  # 与台账比对（有差异 exit 2）
+inspect trust verify --fail-on missing   # 只有"台账里有、盘上没了"才红（CI 用）
+inspect trust show                    # 打印台账，给评审看这批文件是什么时候认下来的
+```
+
+为什么要有这一条：把 `failed_attempts` 从 10 调成 1000、或把某条规则 `enabled: false`，
+**巡检照跑、报告照出、测试照绿，唯一的变化是漏报**。而这种变化在报告上与"本轮确实没命中"完全同形。
+台账不做签名（不夸大），也不挂进引擎链路（规则改了不该让整轮作废），但它会告诉你
+"这批文件跟上次认下来的不一样"。**没有台账时 `verify` 直接 exit 2** —— 没台账 ≠ 没问题。
 
 ---
 
@@ -517,6 +575,25 @@ ldd --version | head -1
 **看回放报告时只记住一句**：它的「告警 N 条」是"那一轮有几条结论"，不是"现在有几条该处理"。
 要现在的处置清单，用 `inspect run --report` 或 `inspect report --fresh`。
 
+### 7.11 告警数一轮比一轮少，是不是问题在被修好
+
+不一定。三个入口给的数**各说一件不同的事**，混着看就会得出"问题在减少"这种乐观结论：
+
+| 看哪里 | 说的是什么 | 什么情况下会误导 |
+|---|---|---|
+| `run` / 报告 §0 的告警数 | 这一轮**发出去**几条 | 第 2 轮起大部分被冷静期压住，数字自然变小，问题一条没少 |
+| 报告 §4 被抑制的条数 | 上一轮报过、这轮还在的 | 只看 §0 会以为 0 条就是没事 |
+| `inspect diff` 的「消失」 | 上一轮有、这一轮**确实没了**的 | 只有这一列能回答"修好了没有" |
+
+所以正确的问法是：**`inspect diff` 里「消失」有几条、「未判定」有几条？**
+`消失 0 / 未判定 0 / 不变 16` 的意思是"一条没修、也一条没漏查"；
+`消失 3 / 未判定 2` 才是"修好 3 条，另有 2 条这轮没查成" —— 后者绝不能读成"修好 5 条"。
+
+> 这条和契约 §5.15「抑制只允许有一个数」是同一个原则的两面：**同一个现象，对外只准有一种说法**。
+> 报告里把"发出去几条"和"还在几条"分开写，`diff` 里把"没查成"单列一档，都是为了不让读者自己去合并。
+
+---
+
 ## 8. C 侧交付物清单
 
 | 交付物 | 形态 | 说明 |
@@ -526,7 +603,9 @@ ldd --version | head -1
 | `src/intranet_inspection/report/` | 代码 + 2 模板 | 证据链报告（md/html）、保留策略 |
 | `src/intranet_inspection/cli_report.py` | 代码 | `inspect report` 入口 |
 | `src/intranet_inspection/cli_compliance.py` | 代码 | `inspect compliance check` |
-| `rules/compliance.yaml` | 配置 | 10 控制点 + 12 条映射 + 未覆盖原因/下一步 |
+| `rules/compliance.yaml` | 配置 | **11 控制点** + 12 条映射 + 未覆盖原因/下一步 |
 | 本手册 | 文档 | 怎么装、怎么配、怎么读报告、映射怎么维护 |
-| 《测试报告》 | 文档 | 用例、覆盖率、性能、稳定性、缺陷台账、复盘 |
+| 《测试报告》 | 文档 | 用例、覆盖率、性能、稳定性、缺陷台账 |
+| 《等保合规说明》 | 文档 | 11 个控制点逐条：靠哪条规则判、判据是什么、命中意味着什么；两处边界争议的完整论证 |
+| 《项目复盘》 | 文档 | 20 条缺陷按形状归类、五次重基线的教训、重做会怎么改 |
 | 《交付说明》《变更记录》 | 文档 | 每条设计取舍的理由与逐轮增量 |

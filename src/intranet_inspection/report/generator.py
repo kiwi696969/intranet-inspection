@@ -303,6 +303,7 @@ def build_context(
     host: str = "localhost",
     tool_version: str = TOOL_VERSION,
     extra: Mapping[str, Any] | None = None,
+    baseline_paths: Sequence[str] = (),
 ) -> dict[str, Any]:
     """构造模板上下文。报告换了版式，这个函数的输出形状不变。"""
     sections = []
@@ -378,6 +379,11 @@ def build_context(
             "undetermined_total": undetermined["total"],
             "unimplemented": list(bundle.unimplemented),
             "raw_counts": bundle.raw_counts(),
+            # 8.1.4.7 那句「覆盖范围怎么读」的括号里要写登记了哪些路径。
+            # 这个值**只能来自配置**：模板里曾经写死一份清单（含 /etc/sudoers），
+            # 而默认基线里根本没有它 —— 报告说是 5 条、实际配的是 8 条，两边走散。
+            # 现在配置改，报告跟着改。
+            "baseline_paths": list(baseline_paths),
         },
         "coverage": coverage_view(bundle),
         "rules": {
@@ -488,6 +494,9 @@ def render_json(bundle: AlertBundle, context: Mapping[str, Any]) -> str:
             "platform": meta.get("platform", ""),
             "dry_run": bundle.dry_run,
             "mode": meta.get("mode", ""),
+            # 8.1.4.7 的覆盖范围是「配置里登记了哪些路径」，机器读的报告也要能回答
+            # 「这一轮到底比对了什么」，否则同一条结论在两份报告里解释不通。
+            "baseline_paths": list(meta.get("baseline_paths") or []),
         },
         # 生成方附注（快照回放标记、映射不自洽的问题清单）—— 机器也要能读到，
         # 否则"这份报告是回放出来的"只有人眼知道
@@ -508,6 +517,7 @@ def write_reports(
     tool_version: str = TOOL_VERSION,
     stem: str | None = None,
     extra: Mapping[str, Any] | None = None,
+    baseline_paths: Sequence[str] = (),
     keep: int = 0,
 ) -> dict[str, Path]:
     """写 ``report.md`` / ``report.html`` / ``report.json``，返回路径表。文件名带时间戳便于归档。
@@ -528,6 +538,7 @@ def write_reports(
         host=host,
         tool_version=tool_version,
         extra=extra,
+        baseline_paths=baseline_paths,
     )
     paths = {
         "markdown": out_dir / f"{stem}.md",

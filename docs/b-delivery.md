@@ -2023,6 +2023,182 @@ python scripts/build_offline.py --max-glibc 2.35
 
 ---
 
+### 4.44 回答 A 的两问：交付面单独一份台账 + `--fail-on missing`（12-11）
+
+A 在 12-10 合完主干（`851a41a`，1273 passed）后问了两件，我都用代码回而不是只用嘴回。
+
+#### 第一问：scope 要不要扩到 `docs/` 与 `scripts/`？
+
+**要，但必须是独立的一份台账**，不能混进代码面那份：
+
+```bash
+inspect trust accept --delivery     # 落 var/trust/delivery-manifest.json（docs/ scripts/ README.md）
+inspect trust verify --delivery
+```
+
+理由是两面的**改动频率差一个量级**：`rules/` 与 `config/` 几周不动一次，`docs/` 每天在改。
+混成一份，只能二选一 —— 要么天天红（然后被 `--fail-on none` 关掉），要么整条检查失效。
+分开之后，代码面用严格模式，交付面用宽松模式，两条各自有意义。
+
+#### 第二问：CI 要「少了就红」还是「变了就红」？
+
+**交付面用 `--fail-on missing`，代码面保持 `drift`。** 新加的选项：
+
+| 模式 | 什么时候 exit 2 | 用在哪 |
+|---|---|---|
+| `drift`（默认） | 任何差异 | 代码面：规则/配置被改就该红 |
+| `missing` | **只有「台账里有、盘上没了」** | 交付面：文件被整份替换/丢失才是回退信号 |
+| `none` | 永不 | 只想要报告时 |
+
+`missing` 模式仍然会把"修改 N 个"打印出来，只是不拦 —— **报出来但不拦**，是这条检查能长期活下来的前提。
+A 那两次（README、b-delivery）的形态恰好都是"文件还在但内容回到旧版"吗？不是：README 是被旧副本**整体覆盖**，
+在台账视角下表现为 `modified`；而真正的"文件消失"出现在另一种情况 —— 合并时**对方包里没有这个文件**。
+两种都要看得见，但只有后者值得让 CI 变红。
+
+> 如果将来想把"内容回退"也拦住，正确做法不是把 `drift` 开到交付面（那会拦住正常写作），
+> 而是给台账加**版本单调性**断言（如 `b-delivery.md` 的章节号只能增不能减）。那是另一件事，不在本期范围。
+
+#### 写这条时被自己的用例抓到一个 bug
+
+第一版 `verify` 里没把 `--delivery` 的 scope 传下去，于是比对时用的是代码面 scope（`rules/config/pyproject`），
+台账里 43 个文档**全被判成"缺失"**。`test_delivery_verify_clean` 当场红。
+
+> 这个 bug 的形状很值得记：**采集与比对用了两套 scope，台账就会全盘错位**。
+> 而这正是这个工具要防的那类"两个口径对不上" —— 它先在自己的实现上犯了一次。
+
+#### 真跑（仓库自己）
+
+```bash
+$ inspect trust accept --root . --delivery
+已写入台账 var/trust/delivery-manifest.json（43 个文件，算法 sha256）
+$ inspect trust verify --root . --delivery --fail-on missing
+工具自身文件与台账一致
+```
+
+43 个文件 = `docs/*.md` 26 + `scripts/*.py` 14 + `README.md` 3 类。
+
+**本轮结果：1280 passed / 1173 定义 / 229 条目**（本包不含 A 的 docs/m8-product-readiness.md，主干 851a41a 是 230）。
+
+---
+
+### 4.45 云盘清理 + 文档章节单调性断言（12-11）
+
+#### 一、云盘：删掉 16 个我自己已被取代的集成包
+
+| 删 | 保留 |
+|---|---|
+| `integrated-v3` ~ `v18`（16 个 zip，约 10.5 MB） | `v19` / `v20` / `v21`（A、C 最近的留言里引用过前两个的 file_id）|
+
+云盘文件数 **105 → 89**。A 与 C 的文件一律没动（里程碑快照 `m4~m8-final`、C 的补丁系列、
+各人文档都在）。删除前逐条确认过 file_id 与文件名，删完用 `dir_list` 的 `total_num` 复核。
+
+> 没有按"版本号看起来旧"批量删，是因为**别人引用过 file_id**：删掉一个被引用的包，
+> 对方留言里的链接就失效了 —— 这种损坏不会报错，只会在某天"打不开"时才被发现。
+> 所以留最近三个，而不是只留最新一个。
+
+#### 二、文档章节单调性：把"被旧副本覆盖"变成红灯
+
+`inspect trust` 能看见"这个文件变了"，但看不见**"它变回了哪个版本"**。
+而两次事故（README、`b-delivery.md`）的真实形态都是：文件还在、内容回到旧版、**少了几节**。
+
+所以加了 `scripts/doc_sections.py` + `docs/doc-sections.json`，规则一条：
+
+> **快照里出现过的章节，现在必须还在。新增允许，删除一律红。**
+
+```
+$ python scripts/doc_sections.py            # 检查
+章节快照一致（没有章节被删）
+$ python scripts/doc_sections.py --accept   # 有意删章节时才 accept
+```
+
+监控三份"多人会合并"的文档：`docs/b-delivery.md`、`docs/m8-acceptance.md`、`docs/m8-defense-script.md`
+（82 个章节）。单作者维护的专项文档不进 —— 那些由作者自己保证，纳进来只会制造噪声。
+
+三个刻意的决定：
+
+| 决定 | 理由 |
+|---|---|
+| 比**章节标题**不比哈希、不比正文 | 正文会正常改写；章节号只会往前走，"少一节"才是回退的指纹 |
+| 快照**由脚本产出**、不放用例里硬编码 | 硬编码就得每加一节改一次测试，改两次就没人愿意加了。快照过期只会让检查变宽松（新章节不在快照里），不会误报 |
+| **没有快照 ≠ 通过** | 与 `inspect trust` 无台账同口径：没有可比对象时不能报"一致" |
+
+8 条用例，其中两条是核心：`test_detects_doc_replaced_by_older_copy`（仿真那两次事故，
+删掉一节必须红）、`test_appending_a_section_is_allowed`（正常写作不许红 —— 否则这条线会被关掉）。
+
+#### 三、写这条时又踩了一个 Python 的坑
+
+第一版 `main()` 直接调 `missing_sections()` 吃默认值，而默认值是 `root: Path = ROOT` ——
+**定义时绑定的**。测试里 `monkeypatch` 换了模块常量 `ds.ROOT`，默认值仍指向旧仓库路径，
+于是"该红不红"：`test_cli_check_returns_nonzero_on_missing` 断言 1 实际拿到 0。
+
+修法：`main()` 里显式 `missing_sections(ROOT)`（运行时读模块全局）。这类"默认参数在定义时求值"
+的坑，静态检查看不出来，只有"故意让它失败"的用例能抓住。
+
+**本轮结果：1288 passed / 1181 定义。**
+
+---
+
+### 4.46 B 侧收尾：补 FR-3.4 + 总交付表（12-11）
+
+做了一次"从头到尾"的核对：按项目拆解的八个模块与 22 条需求逐条对「实现 → 用例 → 证据命令」，
+发现**一条 P1 其实没做完**。
+
+#### 一、补上的：FR-3.4 基线导出/导入
+
+原来只有 `Baseline.save/load`（就是一份 JSON），docstring 里写着"可存成 JSON，便于离线比对" ——
+但**手工拷 JSON 算不上"支持导出导入"**：
+
+| 坏法 | 手工拷的后果 | 现在的处理 |
+|---|---|---|
+| 拷到一半断了 | 比对说"文件全不一致"→ 被当真告警 | 结构校验不通过，拒绝导入 |
+| 编辑器另存成 GBK/UTF-16 | 抛栈或读出乱码路径 | 明确报"不是 UTF-8，请重新导出" |
+| 包里被人改了一条 digest | 偏向少报一条，**没人发现** | 校验值不匹配 → 拒绝 |
+| 目标已有基线、路径写错 | 悄悄覆盖，历史告警清零 | 默认拒绝，`--force` 才写 |
+
+```
+inspect baseline export -b var/baseline/baseline.json -o baseline-bundle.json
+inspect baseline import baseline-bundle.json -b var/baseline/baseline.json --force
+```
+
+包格式带 `format/version/algorithm/entries/digest`，`digest` 是对**规范化 entries**（按路径排序、
+字段固定）的 sha256；导入时先验 format → version → digest，三项都对才落盘。13 条用例
+（往返一致、篡改可检、非法格式、版本过新、非 UTF-8、截断、原子写、CLI 覆盖保护……）。
+
+> 不做签名：能改包的人也能改 `digest`。这是"防误传 / 防半截文件"的完整性，不是抗篡改 —— 与 `trust` 同口径。
+
+#### 二、新出的：`docs/b-final-delivery.md`
+
+把 22 条需求（FR-2 九条 / FR-3 五条 / FR-8 四条 / FR-9 四条）逐条列成表：**实现 → 用例 → 证据命令**，
+外加八条命令组成的验证链与实测输出、性能分段、以及 7 条"没做/做不了/边界外"的诚实清单。
+
+写的过程中被自己的核对抓到 4 处**不实断言**（都改掉了）：
+
+| 原先写的 | 实测 |
+|---|---|
+| 1187 个用例定义 | **1194** |
+| 175 个测试文件 | **89** |
+| `file_reader.py::_decode_chain` | 该函数不存在，编码链在 `reader/encoding.py::detect_encoding` |
+| `pytest -k multi` 能选中多行用例 | **21 条全被 deselect**；真实用例名是 `..._stack_merged_...` / `..._merge_...` |
+
+> 这就是"文档里的每个数字都要能跑出来"的意思 —— 四处全是我自己写的，四处全错。
+> 差别只在：这次写完立刻回头验了一遍。
+
+#### 三、本轮实测（全绿）
+
+```
+1301 passed / 1194 定义
+acceptance.py 七项 PASS：14 条（10/3/1）、回放 16↔16、两轮差异 不变 16、条款 11、234 条目
+inspect selfcheck 6/6 PASS
+inspect trust verify（代码面 / 交付面）一致
+doc_sections 一致（82 章节）
+check_compliance 覆盖 5/11、映射 12 条、自检通过
+bench_stages 10 万行：解析 1283 ms 占 90%，纯读 71 ms（瓶颈不在 IO）
+```
+
+**本轮结果：1301 passed / 1194 定义 / 234 条目。**
+
+---
+
 ## 五、需要其他成员确认的点
 
 | 编号 | 事项 | 找谁 | 我的建议 |

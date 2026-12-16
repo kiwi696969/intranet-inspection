@@ -14,8 +14,11 @@ htmlcov/
 # 样本生成器产出（make_huge_log.py / make_rotation_fixtures.py），体积大、可重建
 tests/fixtures/logs/_generated/
 
-# 工具运行产物
-var/
+# 工具运行产物（例外：交付面台账要随仓库走，CI 的 trust verify --delivery 依赖它）
+var/*
+!var/trust/
+var/trust/*
+!var/trust/delivery-manifest.json
 *.db
 *.db-wal
 *.db-shm

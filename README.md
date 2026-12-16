@@ -3,7 +3,7 @@
 运行于内网的轻量级安全巡检工具，零外网依赖。对主机日志、文件完整性、配置合规做周期性巡检，
 输出**可解释告警（证据链）**与**等保 2.0 合规证据**，支持**快照回放**与**增量巡检**。
 
-> 当前状态：契约 **v1.7** 已冻结 · **1273 用例通过** · 三方成果已合成一条主干：
+> 当前状态：契约 **v1.7** 已冻结 · **1310 用例通过** · 三方成果已合成一条主干：
 > B 的 M1–M6（reader / preprocess / checks / baseline / 输入快照 / **两次快照差异对比** /
 > 装机自证），C 的 M5–M6 报告层（alert / report / compliance / **一轮出报告**），
 > A 的 M4–M5（FR-1 全七条 + 守护模式 + **结果快照与报告回放**）。
@@ -32,6 +32,9 @@
 | [docs/m8-defense-script.md](docs/m8-defense-script.md) | **答辩口述稿**：八模块主线、数字出处、12 条预设问答、别说什么 | 上台前半小时念一遍 |
 | [docs/m8-offline-deploy.md](docs/m8-offline-deploy.md) | 断网现场怎么装：离线包构建、依赖清单、失败回退 | 去客户机房之前 |
 | [docs/m8-product-readiness.md](docs/m8-product-readiness.md) | **产品就绪度**：AC-1~AC-7 逐条判定、P0 交付面、三处缺口与补齐代价 | 被问「这算不算完整产品」时 |
+| [docs/b-final-delivery.md](docs/b-final-delivery.md) | **B 交付总表**：八模块映射 + 22 条需求逐条（实现→用例→证据命令） | 核对 B 域需求落点时 |
+| [docs/c-compliance-guide.md](docs/c-compliance-guide.md) | **等保合规说明**：控制点判据、覆盖口径与未覆盖原因 | 等保覆盖被追问时 |
+| [docs/c-retrospective.md](docs/c-retrospective.md) | **项目复盘**：踩过的坑与流程改进 | 答辩讲「怎么发现问题」时 |
 | [docs/a-delivery-v13.md](docs/a-delivery-v13.md) | v13 集成说明：三方分支怎么合的、冲突怎么裁 | 怀疑「功能是不是被合丢了」时 |
 | [docs/a-merge-v16.md](docs/a-merge-v16.md) | **v16 + C 补丁的合并说明**：谁带来什么、契约 v1.6 补了哪五条、第 2 次静默回退 | 合并后核对、或想知道「这条命令谁家的」时 |
 

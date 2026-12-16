@@ -161,7 +161,7 @@
 
 > 覆盖数与"是否符合"是两件事。**未覆盖 ≠ 不合格**：那 6 个控制点本工具这一期拿不到证据（需要防病毒状态、可信根、运维流程记录等），主动划范围并写明原因，比硬挂条款凑数可信。
 {% for row in matrix.rows %}{% if row.clause == "8.1.4.7" and row.covered %}
-> **`8.1.4.7` 的覆盖范围怎么读**：等于 `targets.baseline_paths` 里**实际登记的路径**（当前是系统关键配置：`/etc/passwd`、`/etc/shadow`、`/etc/sudoers`、`/etc/ssh/*`、`/etc/cron.d`）。业务数据文件的完整性要等站点把对应目录纳入基线才有结论 —— **挂上这条控制点不等于「数据完整性全覆盖」**。
+> **`8.1.4.7` 的覆盖范围怎么读**：等于 `targets.baseline_paths` 里**实际登记的路径**{% if meta.baseline_paths %}（本次共 {{ meta.baseline_paths | length }} 条：{% for p in meta.baseline_paths %}`{{ p }}`{% if not loop.last %}、{% endif %}{% endfor %}）{% endif %}。业务数据文件的完整性要等站点把对应目录纳入基线才有结论 —— **挂上这条控制点不等于「数据完整性全覆盖」**。
 {% endif %}{% endfor %}
 
 ### 3.1 本期未覆盖的控制点

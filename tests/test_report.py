@@ -351,3 +351,62 @@ def test_uncovered_section_never_lists_a_covered_clause(bundle, cmap) -> None:  
             )
     for row in matrix.uncovered:
         assert f"| {row.clause.id} |" in body, f"{row.clause.id} 未覆盖，却没进 §3.1 清单"
+
+
+def test_coverage_scope_reads_baseline_paths_from_config(bundle, cmap) -> None:  # noqa: ANN001
+    """8.1.4.7 的「覆盖范围」必须渲染配置里的实际路径，不能写死在模板里。
+
+    这条来自一次真实的事实错误：模板里曾写死一份清单（含 `/etc/sudoers`），
+    而默认基线 `config/example.yaml` 里根本没有它 —— 实际配的是 8 条别的路径。
+    读者按报告去找基线会找不到，而报告本身看上去毫无问题。
+    现在是「配置改、报告跟着改」，模板不许自带一份清单。
+    """
+    matrix = build_matrix(cmap, [alert.finding for alert in bundle.alerts])
+    paths = ["/etc/passwd", "/etc/shadow", "/etc/cron.d"]
+    text = render_markdown(
+        build_context(bundle, matrix=matrix, cmap=cmap, baseline_paths=paths)
+    )
+
+    for path in paths:
+        assert path in text, f"配置里的基线路径 {path} 没出现在报告里"
+    assert "本次共 3 条" in text
+
+
+def test_templates_do_not_hardcode_baseline_paths() -> None:
+    """模板里不许出现具体基线路径 —— 写死的清单迟早跟配置走散。
+
+    与上一条是一对：上一条证明「配置能进去」，这一条证明「模板没有自己那份」。
+    只写前一条的话，模板里留着旧清单、同时又渲染配置值，两句话会同时印在报告上，
+    而且都读得通 —— 这类"两处各说一套"是报告层反复要消灭的东西。
+    """
+    template_dir = Path(__file__).resolve().parents[1] / "src" / "intranet_inspection" / "report" / "templates"
+    for name in ("report.md.j2", "report.html.j2"):
+        source = (template_dir / name).read_text(encoding="utf-8")
+        for banned in ("/etc/sudoers", "/etc/shadow", "/etc/cron.d", "var/demo"):
+            assert banned not in source, f"{name} 里写死了基线路径：{banned}"
+
+def test_coverage_scope_does_not_claim_zero_when_paths_are_unknown(bundle, cmap) -> None:  # noqa: ANN001
+    """拿不到路径清单时，报告**不许**写「本次共 0 条」。
+
+    这条来自一次自己造的假话：验收脚本直接调 ``write_reports`` 没传 ``baseline_paths``，
+    模板就把"没传下来"渲染成"共 0 条"——读起来像"这一轮什么都没比对"，
+    而 §4 里明明有 3 条 ``file_integrity`` 的命中。
+    「0 条」的三种含义（没配 / 没传 / 真没有）在报告里必须分得开：
+    拿不到就说不出条数，宁可不写。
+    """
+    matrix = build_matrix(cmap, [alert.finding for alert in bundle.alerts])
+    text = render_markdown(build_context(bundle, matrix=matrix, cmap=cmap))
+
+    assert "覆盖范围怎么读" in text, "前提没成立：这句应该照常出现"
+    assert "共 0 条" not in text, "拿不到路径清单时不许断言条数"
+
+
+def test_coverage_scope_renders_count_and_paths_when_known(bundle, cmap) -> None:  # noqa: ANN001
+    """反过来：给了路径就要把条数与路径都印出来（与上一条合起来才是完整的判据）。"""
+    matrix = build_matrix(cmap, [alert.finding for alert in bundle.alerts])
+    text = render_markdown(
+        build_context(bundle, matrix=matrix, cmap=cmap, baseline_paths=["/etc/passwd", "/etc/shadow"])
+    )
+
+    assert "本次共 2 条" in text
+    assert "`/etc/passwd`" in text and "`/etc/shadow`" in text

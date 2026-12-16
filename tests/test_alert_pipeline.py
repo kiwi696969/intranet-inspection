@@ -31,7 +31,12 @@ ROOT = Path(__file__).resolve().parents[1]
 NOW = datetime(2026, 11, 12, 9, 0, 0, tzinfo=timezone.utc)
 
 
-def finding(rule_id: str = "ssh_brute_force", level: Severity = Severity.HIGH, subject: str = "10.0.0.1") -> Finding:
+def finding(
+    rule_id: str = "ssh_brute_force",
+    level: Severity = Severity.HIGH,
+    subject: str = "10.0.0.1",
+    host: str = "localhost",
+) -> Finding:
     return Finding(
         rule_id=rule_id,
         level=level,
@@ -42,6 +47,7 @@ def finding(rule_id: str = "ssh_brute_force", level: Severity = Severity.HIGH, s
             locations=["tests/fixtures/logs/auth_ubuntu24.log:4"],
             reproduce="grep -nE 'Failed password' tests/fixtures/logs/auth_ubuntu24.log",
         ),
+        host=host,
         detail="13 次失败",
     )
 
@@ -183,3 +189,77 @@ def test_alerts_sorted_by_severity_then_rule() -> None:
         "ssh_root_login",
         "sudo_failure",
     ]
+
+
+# ------------------------------------------- 跨资产扩散（+1 spread 的输入）
+#
+# 这一组守的是「判据有、输入无」那类问题：``severity.py`` 里
+# ``affected_assets >= spread_threshold`` 早就写了，单测也直接喂 9 能升一级，
+# 但流水线从来不填 ``affected_assets``，于是线上永远走不到那条分支。
+# 下面五条从两个方向卡住：该升的必须升（多主机），不该升的一条都不许升
+# （单机、命中次数多不等于资产多、不同规则不互相抬）。
+
+
+def test_single_host_never_triggers_spread() -> None:
+    """单机巡检：host 全是默认 localhost，资产数恒 1，判定与从前一致。"""
+    bundle = AlertPipeline().run([finding(level=Severity.MEDIUM)], dry_run=True, now=NOW)
+
+    assert bundle.alerts[0].severity is Severity.MEDIUM
+    assert "+1 spread" not in bundle.alerts[0].severity_reason
+
+
+def test_same_rule_on_five_hosts_raises_one_level() -> None:
+    """同一规则落在 5 台机上 = 一次面状暴露，升一级并留下理由。"""
+    items = [
+        finding(level=Severity.MEDIUM, subject=f"10.0.0.{i}", host=f"web{i:02d}")
+        for i in range(1, 6)
+    ]
+    bundle = AlertPipeline().run(items, dry_run=True, now=NOW)
+
+    assert len(bundle.alerts) == 5
+    for alert in bundle.alerts:
+        assert alert.severity is Severity.HIGH, alert.severity_reason
+        assert "+1 spread" in alert.severity_reason
+
+
+def test_four_hosts_is_below_threshold() -> None:
+    """4 台差一台，不许升 —— 阈值是 5，不能拿 "大概差不多" 当达标。"""
+    items = [
+        finding(level=Severity.MEDIUM, subject=f"10.0.0.{i}", host=f"web{i:02d}")
+        for i in range(1, 5)
+    ]
+    bundle = AlertPipeline().run(items, dry_run=True, now=NOW)
+
+    for alert in bundle.alerts:
+        assert alert.severity is Severity.MEDIUM
+        assert "+1 spread" not in alert.severity_reason
+
+
+def test_many_hits_on_one_host_is_occurrence_not_spread() -> None:
+    """一台机上同一规则命中 5 次，仍是 1 个资产 —— 那是 occurrences 的事，不是扩散。"""
+    items = [finding(level=Severity.MEDIUM, subject=f"10.0.0.{i}") for i in range(1, 6)]
+    bundle = AlertPipeline().run(items, dry_run=True, now=NOW)
+
+    assert len(bundle.alerts) == 5
+    for alert in bundle.alerts:
+        assert "+1 spread" not in alert.severity_reason
+
+
+def test_different_rules_on_different_hosts_do_not_add_up() -> None:
+    """五条不同规则各占一台主机：总主机数够 5，但它们不是一个面，不许互相抬级。"""
+    rule_ids = (
+        "ssh_brute_force",
+        "web_scan",
+        "sudo_failure",
+        "web_injection",
+        "web_login_brute",
+    )
+    items = [
+        finding(rule_id=rule_id, level=Severity.MEDIUM, subject="10.0.0.1", host=f"web{i:02d}")
+        for i, rule_id in enumerate(rule_ids)
+    ]
+    bundle = AlertPipeline().run(items, dry_run=True, now=NOW)
+
+    assert len(bundle.alerts) == 5
+    for alert in bundle.alerts:
+        assert "+1 spread" not in alert.severity_reason

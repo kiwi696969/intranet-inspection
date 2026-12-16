@@ -24,12 +24,19 @@ inspect baseline accept ... --dry-run     # 只看会接受哪些变更，不落
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import typer
 from rich.console import Console
 from rich.table import Table
 
 from .checks.baseline import Baseline, accept_changes, build_baseline, collect_paths
+from .checks.baseline_bundle import (
+    BaselineBundleError,
+    entries_digest,
+    read_bundle,
+    write_bundle,
+)
 from .reader import FileReader
 
 baseline_app = typer.Typer(
@@ -177,3 +184,59 @@ def paths(
         console.print(f"  {path}")
     if missing:
         console.print(f"[dim]本机不存在的路径（静默跳过）：{', '.join(missing)}[/dim]")
+
+@baseline_app.command("export")
+def export_bundle(
+    baseline: str = typer.Option(DEFAULT_BASELINE, "--baseline", "-b", help="要导出的基线文件"),
+    output: str = typer.Option(..., "--output", "-o", help="导出包写到哪里（.json）"),
+) -> None:
+    """把基线导出成可移植的、带校验的包（FR-3.4）。
+
+    为什么不是"直接把 baseline.json 拷走"：拷到一半断了、编辑器另存成 UTF-16、
+    导出文件里被人改了一条 digest —— 这些都不会报错，只会在比对时表现为"文件跟基线不一致"，
+    于是假告警被当成真问题。导出包自带校验值，导入时先验再落盘。
+    """
+    source = Path(baseline).expanduser()
+    if not source.is_file():
+        typer.echo(f"基线不存在：{source}；先跑 `inspect baseline accept`", err=True)
+        raise typer.Exit(code=2)
+
+    data = Baseline.load(str(source))
+    if not data.entries:
+        typer.echo(f"基线里没有任何条目：{source}，导出没有意义", err=True)
+        raise typer.Exit(code=2)
+
+    target = write_bundle(data, output)
+    typer.echo(f"已导出 {len(data.entries)} 条到 {target}（算法 {data.algorithm}）")
+    typer.echo(f"校验值 {entries_digest(data)[:16]}…（导入时会校验，改过就拒绝）")
+
+
+@baseline_app.command("import")
+def import_bundle(
+    bundle: str = typer.Argument(..., help="导出包路径"),
+    baseline: str = typer.Option(DEFAULT_BASELINE, "--baseline", "-b", help="导入后写到哪个基线文件"),
+    force: bool = typer.Option(False, "--force", help="目标基线已存在时仍覆盖（危险：等于清零历史告警）"),
+) -> None:
+    """从导出包恢复基线（离线比对的前置动作，FR-3.4）。"""
+    target = Path(baseline).expanduser()
+    try:
+        data = read_bundle(bundle)
+    except BaselineBundleError as exc:
+        typer.echo(f"导入失败：{exc}", err=True)
+        raise typer.Exit(code=2) from None
+
+    if target.exists() and not force:
+        # 覆盖基线等于"把当前所有告警一次性清零"。必须是显式动作，不能因为路径写错就悄悄发生。
+        typer.echo(
+            f"目标基线已存在：{target}\n"
+            "覆盖它等于把现有告警一次性清零。确认无误请加 --force；"
+            "或换一个 --baseline 路径先比对（`inspect baseline show -b <新路径>`）",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    data.save(str(target))
+    typer.echo(f"已导入 {len(data.entries)} 条到 {target}（算法 {data.algorithm}）")
+    typer.echo("下一步：`inspect run -c <配置>` 会在 file_integrity 里用这份基线对照。")
+

@@ -43,9 +43,15 @@ DEFAULT_SCOPES: tuple[str, ...] = (
 )
 #: 只追踪这些后缀 —— 规则/配置/模板才是"会影响结论"的东西；
 #: 日志与 `.pyc` 进台账会让每次运行都报"变了"。
-TRACKED_SUFFIXES = frozenset({".yaml", ".yml", ".toml", ".j2", ".json"})
+TRACKED_SUFFIXES = frozenset({".yaml", ".yml", ".toml", ".j2", ".json", ".md", ".py"})
+#: 交付面（文档 + 脚本）。**单独一份台账**，不和代码面混：
+#: 文档改得比代码勤，混在一起就只能二选一 —— 要么天天红，要么关掉整条检查。
+DELIVERY_SCOPES: tuple[str, ...] = ("docs", "scripts", "README.md")
+#: 交付台账的默认文件名（与代码面台账同目录）。
+DELIVERY_MANIFEST_NAME = "delivery-manifest.json"
+
 #: 明确排除：本模块自己写出来的东西，否则"accept 之后 verify 立刻自报变更"。
-EXCLUDED_NAMES = frozenset({"tool-manifest.json"})
+EXCLUDED_NAMES = frozenset({"tool-manifest.json", "delivery-manifest.json"})
 
 
 def _sha256(path: Path) -> str:

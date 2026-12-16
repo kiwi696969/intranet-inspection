@@ -339,6 +339,9 @@ def _render(
         cmap=cmap,
         host=host or app.targets.host or "localhost",
         extra=extra,
+        # 8.1.4.7 的覆盖范围 = 配置里登记的路径。这个值必须由配置带进去，
+        # 模板不许自己写一份 —— 写死的清单会跟实际配置走散（详见 generator 的注释）。
+        baseline_paths=list(app.targets.baseline_paths or ()),
         keep=effective_keep,
     )
 

@@ -24,6 +24,8 @@ import typer
 from .selfcheck import app_prefix
 from .trust import (
     DEFAULT_SCOPES,
+    DELIVERY_MANIFEST_NAME,
+    DELIVERY_SCOPES,
     build_manifest,
     manifest_path,
     verify_manifest,
@@ -46,11 +48,19 @@ def trust_accept(
     scope: Optional[list[str]] = typer.Option(
         None, "--scope", help=f"纳入台账的相对路径，可重复；默认 {'、'.join(DEFAULT_SCOPES)}"
     ),
+    delivery: bool = typer.Option(
+        False,
+        "--delivery",
+        help=f"建交付面台账（{'、'.join(DELIVERY_SCOPES)}），落到 {DELIVERY_MANIFEST_NAME}",
+    ),
 ) -> None:
     """采集当前状态并写入台账（覆盖旧台账）。"""
     base = _resolve_root(root)
+    if delivery and manifest is None:
+        manifest = Path(manifest_path(base).parent / DELIVERY_MANIFEST_NAME)
     target = manifest_path(base, manifest)
-    built = build_manifest(base, scopes=tuple(scope) if scope else None)
+    used_scope = tuple(scope) if scope else (DELIVERY_SCOPES if delivery else None)
+    built = build_manifest(base, scopes=used_scope)
     if not built.entries:
         typer.echo(f"没找到任何可纳入台账的文件（根 {base}）；检查 --root 或 --scope", err=True)
         raise typer.Exit(code=2)
@@ -64,9 +74,27 @@ def trust_verify(
     root: Optional[Path] = typer.Option(None, "--root", help=_ROOT_HELP),
     manifest: Optional[Path] = typer.Option(None, "--manifest", help=_MANIFEST_HELP),
     as_json: bool = typer.Option(False, "--json", help="输出 JSON"),
+    delivery: bool = typer.Option(
+        False, "--delivery", help=f"比对交付面台账（{DELIVERY_MANIFEST_NAME}）"
+    ),
+    fail_on: str = typer.Option(
+        "drift",
+        "--fail-on",
+        help=(
+            "什么情况算失败：drift=任何差异（默认）；"
+            "missing=只有「台账里有、现在没了」才算失败（治静默回退，正常改动不拦）；"
+            "none=只报告，永远 0"
+        ),
+    ),
 ) -> None:
-    """与台账比对。有差异时退出码 2。"""
+    """与台账比对。默认任何差异退出码 2，可用 --fail-on 放宽。"""
+    if fail_on not in ("drift", "missing", "none"):
+        typer.echo(f"--fail-on 只接受 drift / missing / none，收到 {fail_on!r}", err=True)
+        raise typer.Exit(code=2)
+
     base = _resolve_root(root)
+    if delivery and manifest is None:
+        manifest = Path(manifest_path(base).parent / DELIVERY_MANIFEST_NAME)
     target = manifest_path(base, manifest)
     if not target.is_file():
         # 没有台账 ≠ 一切正常。这条要明说，否则 CI 里"没建台账"会被当成"没变化"放过。
@@ -77,7 +105,8 @@ def trust_verify(
         raise typer.Exit(code=2)
 
     loaded = json_from(target)
-    diff = verify_manifest(loaded, base)
+    # 比对时的 scope 必须与采集时一致，否则「台账里的文档」会全被判成缺失
+    diff = verify_manifest(loaded, base, scopes=DELIVERY_SCOPES if delivery else None)
 
     if as_json:
         typer.echo(
@@ -109,7 +138,12 @@ def trust_verify(
                 "并在变更记录里写明改了哪条规则/哪个阈值。"
             )
 
-    if not diff.clean:
+    if fail_on == "drift" and not diff.clean:
+        raise typer.Exit(code=2)
+    if fail_on == "missing" and diff.removed:
+        # 只拦"台账里有、盘上没了"。内容变了（改文档、改脚本）是正常工作，
+        # 报出来但不拦 —— 否则这条检查活不过两周就会被 --fail-on none 关掉。
+        typer.echo(f"\n{len(diff.removed)} 个文件缺失（这是静默回退的信号）")
         raise typer.Exit(code=2)
 
 

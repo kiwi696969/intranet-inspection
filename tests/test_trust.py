@@ -188,3 +188,106 @@ def test_cli_accept_with_empty_scope_fails_loudly(tmp_path):
     result = CliRunner().invoke(app, ["trust", "accept", "--root", str(empty)])
     assert result.exit_code == 2
     assert "没找到任何可纳入台账的文件" in result.output
+
+# ------------------------------------------------------------------ 交付面 + 失败模式
+
+
+def _delivery_site(root: Path) -> Path:
+    """带 docs/ 与 scripts/ 的安装根（交付面台账要能扫到 .md 与 .py）。"""
+    _site(root)
+    (root / "docs").mkdir()
+    (root / "docs" / "b-delivery.md").write_text("# 交付说明\n", encoding="utf-8")
+    (root / "docs" / "m8-acceptance.md").write_text("# 验收\n", encoding="utf-8")
+    (root / "scripts").mkdir()
+    (root / "scripts" / "acceptance.py").write_text("# 验收脚本\n", encoding="utf-8")
+    (root / "README.md").write_text("# 项目\n", encoding="utf-8")
+    return root
+
+
+def test_delivery_manifest_covers_docs_and_scripts(tmp_path):
+    root = _delivery_site(tmp_path)
+    runner = CliRunner()
+
+    accepted = runner.invoke(app, ["trust", "accept", "--root", str(root), "--delivery"])
+    assert accepted.exit_code == 0, accepted.output
+
+    target = root / "var" / "trust" / "delivery-manifest.json"
+    assert target.is_file(), "--delivery 要落独立台账，不能混进代码面那份"
+    assert "docs/b-delivery.md" in target.read_text(encoding="utf-8")
+    assert "scripts/acceptance.py" in target.read_text(encoding="utf-8")
+    assert "rules/builtin.yaml" not in target.read_text(encoding="utf-8"), "交付面不该收代码面文件"
+
+
+def test_delivery_verify_clean(tmp_path):
+    root = _delivery_site(tmp_path)
+    runner = CliRunner()
+    runner.invoke(app, ["trust", "accept", "--root", str(root), "--delivery"])
+
+    result = runner.invoke(app, ["trust", "verify", "--root", str(root), "--delivery"])
+    assert result.exit_code == 0
+    assert "一致" in result.output
+
+
+def test_missing_mode_ignores_normal_edits(tmp_path):
+    """改文档是正常工作 —— `--fail-on missing` 必须放行，否则这条检查会被关掉。"""
+    root = _delivery_site(tmp_path)
+    runner = CliRunner()
+    runner.invoke(app, ["trust", "accept", "--root", str(root), "--delivery"])
+
+    (root / "docs" / "b-delivery.md").write_text("# 交付说明\n\n## 4.44 新增一节\n", encoding="utf-8")
+
+    result = runner.invoke(
+        app, ["trust", "verify", "--root", str(root), "--delivery", "--fail-on", "missing"]
+    )
+    assert result.exit_code == 0, "正常修改被拦了，这条检查两周内一定被关"
+    assert "修改 1" in result.output or "修改" in result.output, "不拦也要报出来"
+
+
+def test_missing_mode_fails_when_a_doc_disappears(tmp_path):
+    """文档被静默回退（整个文件没了）才是要拦的那种。"""
+    root = _delivery_site(tmp_path)
+    runner = CliRunner()
+    runner.invoke(app, ["trust", "accept", "--root", str(root), "--delivery"])
+
+    (root / "docs" / "m8-acceptance.md").unlink()
+
+    result = runner.invoke(
+        app, ["trust", "verify", "--root", str(root), "--delivery", "--fail-on", "missing"]
+    )
+    assert result.exit_code == 2
+    assert "m8-acceptance.md" in result.output
+    assert "静默回退" in result.output
+
+
+def test_drift_mode_is_the_default_and_fails_on_any_change(tmp_path):
+    root = _delivery_site(tmp_path)
+    runner = CliRunner()
+    runner.invoke(app, ["trust", "accept", "--root", str(root), "--delivery"])
+
+    (root / "docs" / "b-delivery.md").write_text("# 改了\n", encoding="utf-8")
+
+    result = runner.invoke(app, ["trust", "verify", "--root", str(root), "--delivery"])
+    assert result.exit_code == 2, "默认模式要与旧行为一致（任何差异都红）"
+
+
+def test_fail_on_none_never_fails(tmp_path):
+    root = _delivery_site(tmp_path)
+    runner = CliRunner()
+    runner.invoke(app, ["trust", "accept", "--root", str(root), "--delivery"])
+    (root / "docs" / "m8-acceptance.md").unlink()
+
+    result = runner.invoke(
+        app, ["trust", "verify", "--root", str(root), "--delivery", "--fail-on", "none"]
+    )
+    assert result.exit_code == 0
+    assert "缺失" in result.output, "不拦也要把缺失印出来"
+
+
+def test_invalid_fail_on_is_rejected(tmp_path):
+    root = _delivery_site(tmp_path)
+    result = CliRunner().invoke(
+        app, ["trust", "verify", "--root", str(root), "--fail-on", "sometimes"]
+    )
+    assert result.exit_code == 2
+    assert "drift / missing / none" in result.output
+
