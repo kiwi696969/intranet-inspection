@@ -3,7 +3,7 @@
 > 用法：这份是 **B（数据采集与完整性）** 的收尾清单。左边是项目拆解的八个模块，右边是
 > 22 条需求的逐条落点。每条都给「实现 → 用例 → 证据命令」，任何一个数字都能在本机跑出来。
 >
-> 最后更新：2026-12-11 · 全量 **1301 passed / 1194 定义** · 七项验收全 PASS
+> 最后更新：2026-12-17 · 全量 **1329 passed / 1222 定义** · 七项验收全 PASS
 
 ---
 
@@ -71,7 +71,7 @@
 ## 三、一键验证链（8 条命令，全部可复现）
 
 ```bash
-python -m pytest -q                        # 1301 passed / 1194 定义
+python -m pytest -q                        # 1329 passed / 1222 定义
 python scripts/acceptance.py               # 七项全 PASS（含 pytest，约 2 分钟）
 python scripts/acceptance.py --quick       # 跳过 pytest，其余 6 项（约 30 秒）
 inspect selfcheck                          # 装对了没有：6/6 PASS
@@ -84,15 +84,36 @@ python tools/verify_rules.py               # 12 条规则装配与等保映射�
 实测输出（2026-12-11，本机）：
 
 ```
-用例全绿      PASS   1301 passed
+用例全绿      PASS   1329 passed
 12 条规则装配  PASS   12 条规则产出结论
 等保映射自检    PASS   规则 12 / 映射 12 / 条款 11
 端到端巡检     PASS   告警 14 条（high 10 / medium 3 / low 1 / info 0），未判定 2 项
 回放一致性     PASS   真机 16 条 / 回放 16 条，指纹一致
 两轮差异      PASS   新增 0 / 消失 0 / 等级变化 0 / 未判定 0 / 不变 16
-打包复检      PASS   234 条目、编译产物 0 个
+打包复检      PASS   238 条目、编译产物 0 个
 验收通过：7 项全部 PASS
 ```
+
+---
+
+## 三·补、B 模块覆盖率与边界用例（12-17 补强）
+
+覆盖率工具（`coverage 7.17`）实测 B 模块：**整体 94%**（3148 行、漏 182）。最弱的三个模块原先集中在
+**错误/退化路径**（解析失败、读不到、超长行、快照缺失），12-17 补了 `tests/test_b_edges.py`（14 条）：
+
+| 模块 | 补前 | 补后 |
+|---|---|---|
+| `preprocess/pipeline.py` | 84% | **92%** |
+| `reader/snapshot.py` | 87% | **94%** |
+| `reader/file_reader.py` | 89% | **91%** |
+| B 模块合计 | 93% | **94%** |
+
+补的边界用例都是"出错时报告要怎么说话"的行为：空行计数、解析失败 25 条只留 20 条明细（防撑爆报告）、
+glob 的 `**`/`*`/`?`/`[]`/未闭合 `[` 语义、单文件读不到不毁整次快照（进 `manifest.missing`）、
+`SnapshotReader` 的缺失/可读/重置、超长行截断、非法 `missing` 参数抛 `ValueError`。
+
+> 写用例时被真实行为纠正过 5 处（比如 `reader.coverage` 是属性不是方法、`read_text` **不**计
+> `decode_fallbacks` 只有 `iter_lines` 计）—— 用例的价值正在此：**把"我以为的"换成"实测的"**。
 
 ---
 
@@ -136,7 +157,7 @@ python scripts/bench_stages.py --lines 100000
 
 | 交付物 | 位置 / file_id | 说明 |
 |---|---|---|
-| 集成包 | `integrated-v23.zip` · `afnRcNVONFNE` 的下一版（见云盘）| 源码 + 89 个测试文件 + 30 份文档 + 12 个脚本 |
+| 集成包 | `integrated-v23.zip` · `afnRcNVONFNE` 的下一版（见云盘）| 源码 + 88 个测试文件 + 32 份文档 + 11 个脚本 |
 | 交付说明 | `B-交付说明（集成vNN）.md` | 逐轮变更记录（4.1 ~ 4.46）|
 | 本总表 | `docs/b-final-delivery.md` | 需求 → 实现 → 用例 → 证据 |
 | 答辩稿 | `docs/m8-defense-script.md` | 八模块口述 + 12 条预设问答 |

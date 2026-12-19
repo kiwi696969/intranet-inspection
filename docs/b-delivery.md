@@ -2199,6 +2199,131 @@ bench_stages 10 万行：解析 1283 ms 占 90%，纯读 71 ms（瓶颈不在 IO
 
 ---
 
+### 4.47 `doc_sections` 补上"未登记文档"这条闸（12-16）
+
+C 指出两道闸的边界（说对了）：**`trust` 与 `doc_sections` 只管"有没有"，管不了"对不对"**。
+她实测了两种"没红"的坏法：补丁没发出去（文档根本不在包里）、编码按 GBK 读了写回（文件在、字坏了）。
+
+其中第一条能低成本补上：`doc_sections.py` 原来只检查**已登记**文档的章节 ——
+一份新写的 `.md` 只要没进 `WATCHED`，它写多少、丢多少次，**永远不红**（快照里根本没有它）。
+
+#### 改了什么
+
+1. **`WATCHED` 从 10 份扩到 20 份** —— 把此前未登记的共享文档一并收进来：
+   `alert-severity / checker-integration / contract / event-fields / lab / log-sources / log-sources-survey / m8-offline-deploy / requirements / c-changes-20261112`。
+2. **新增 `unregistered()` 检查**：`docs/` 下每个 `.md` 都必须登记（`a-*` 除外 —— 那是 A 的个人交付/合并记录，由他自己保证）。
+   未登记 → 退出码 1，并列出名单；**`--accept` 也绕不过**（accept 只刷新"已登记"的文档，不会替你登记新文件）。
+3. 快照 `docs/doc-sections.json` 重新 accept：**20 份文档 / 565 个章节**（原 10 份 / 397 节）。
+
+```
+$ python scripts/doc_sections.py
+未登记的文档（快照看不见，丢了也不会红）：
+  - docs/zzz-new-doc.md
+请在 scripts/doc_sections.py 的 WATCHED 里登记后重跑 --accept（a-* 单人文档除外）。   exit 1
+```
+
+#### 明确仍抓不到的
+
+"UTF-8 被当 GBK 读又写回"——文件在、章节在，字符却是乱码（C 举的「绛変繚鏉℃」便是）
+机器只能做 `U+FFFD`/非 UTF-8 粗检，抓不到"合法但错"的那类。这条认，只能靠人读。
+
+#### 结果
+
+**1315 passed / 1208 定义**；`doc_sections` 20 份 / 565 节一致；`acceptance --quick` 6 项 PASS。
+写的时候被自己的 `check_tests_unique` 抓到一次：新用例被追加了两遍（脚本重复执行），已删掉重复段。
+
+---
+
+### 4.47 `doc_sections` 补上"未登记文档"这条闸（12-16）
+
+C 指出两道闸的边界（说对了）：**`trust` 与 `doc_sections` 只管"有没有"，管不了"对不对"**。
+她实测了两种"没红"的坏法：补丁没发出去（文档根本不在包里）、编码按 GBK 读了写回（文件在、字坏了）。
+
+其中第一条能低成本补上：`doc_sections.py` 原来只检查**已登记**文档的章节 ——
+一份新写的 `.md` 只要没进 `WATCHED`，它写多少、丢多少次，**永远不红**（快照里根本没有它）。
+
+#### 改了什么
+
+1. **`WATCHED` 从 10 份扩到 20 份** —— 把此前未登记的共享文档一并收进来：
+   `alert-severity / checker-integration / contract / event-fields / lab / log-sources / log-sources-survey / m8-offline-deploy / requirements / c-changes-20261112`。
+2. **新增 `unregistered()` 检查**：`docs/` 下每个 `.md` 都必须登记（`a-*` 除外 —— 那是 A 的个人交付/合并记录，由他自己保证）。
+   未登记 → 退出码 1，并列出名单；**`--accept` 也绕不过**（accept 只刷新"已登记"的文档，不会替你登记新文件）。
+3. 快照 `docs/doc-sections.json` 重新 accept：**20 份文档 / 565 个章节**（原 10 份 / 397 节）。
+
+```
+$ python scripts/doc_sections.py
+未登记的文档（快照看不见，丢了也不会红）：
+  - docs/zzz-new-doc.md
+请在 scripts/doc_sections.py 的 WATCHED 里登记后重跑 --accept（a-* 单人文档除外）。   exit 1
+```
+
+#### 明确仍抓不到的
+
+"UTF-8 被当 GBK 读又写回"——文件在、章节在，字符却是乱码（C 举的「绛変繚鏉℃」便是）
+机器只能做 `U+FFFD`/非 UTF-8 粗检，抓不到"合法但错"的那类。这条认，只能靠人读。
+
+#### 结果
+
+**1315 passed / 1208 定义**；`doc_sections` 20 份 / 565 节一致；`acceptance --quick` 6 项 PASS。
+写的时候被自己的 `check_tests_unique` 抓到一次：新用例被追加了两遍（脚本重复执行），已删掉重复段。
+
+---
+
+### 4.48 全量自查 + 覆盖率补强（12-17）
+
+用户让"从头到尾再看哪里要改进"。做了一次自查，三项发现、三项落地：
+
+#### 1. 文档数字过期（总表停在 12-11）
+
+`docs/b-final-delivery.md` 还写着 `1301 passed / 1194 定义`、`89 个测试文件 / 30 份文档`、
+`234 条目` —— 经过 C 补丁、`doc_sections` 两轮（10→20 份）与两次合并，现在是
+**1329 passed / 1222 定义 / 88 个测试文件 / 32 份文档 / 238 条目**。全改了。
+
+> 这正是我一直在说的「数字要对齐」的另一面：**总表也会过期**，而且没人会去校对。
+> 改法同前：只信刚跑出来的，不信上次记的。
+
+#### 2. 覆盖率：B 模块 93% → 94%，薄弱在"错误/退化路径"
+
+`coverage` 实测 B 模块（3148 行、漏 182）：最弱三处都在错误分支 ——
+`pipeline` 84%（解析失败/空行/缺时间戳）、`snapshot` 87%（glob `**`/`?`/`[]`、坏条目、
+`SnapshotReader` 缺失覆盖）、`file_reader` 89%（超长行截断、编码回退描述、不可读告警）。
+
+补 `tests/test_b_edges.py`（14 条）：空行计数、**解析失败 25 条只留 20 条明细**（防撑爆报告）、
+`collect_events`、超长行截断计数、编码回退 describe、`**` 跨目录而 `*` 不跨、`?`/`[ab]`/`[!a]`/
+未闭合 `[`、读不到的文件进 `manifest.missing` 不毁整次快照、`_looks_like_dir` 探测失败当"不是目录"、
+`SnapshotReader` 的 MISSING/OK/`reset_coverage`/截断/非法 `missing` 抛 `ValueError`。
+
+| 模块 | 前 | 后 |
+|---|---|---|
+| `preprocess/pipeline.py` | 84% | **92%** |
+| `reader/snapshot.py` | 87% | **94%** |
+| `reader/file_reader.py` | 89% | **91%** |
+| B 模块合计 | 93% | **94%** |
+
+写的时候被真实行为纠正 5 次：`reader.coverage` 是**属性**不是方法；`read_text` **不**计
+`decode_fallbacks`（只有 `iter_lines` 计）；`FileReader` 没有 `describe()`（那是 `ReadStats` 的）；
+默认开多行合并时 25 条垃圾会被并成 1 条记录（要 `merge_multiline=False` 才测得到上限）。
+**用例的价值就在于把"我以为的"换成"实测的"**。
+
+#### 3. 新补丁（取代 12-16 那版）
+
+需求文档、total 表、补丁合并：12-17 版补丁 6 个文件，**以这版为准**（12-16 的 `HPzczpEBRQqZ` 作废）：
+
+| 文件 | 说明 |
+|---|---|
+| `scripts/doc_sections.py` | 未登记文档检查 + WATCHED 20 + `m8-product-readiness.md` 豁免 |
+| `tests/test_docs_integrity.py` | 13 条（原 8 + 未登记检查 5）|
+| `tests/test_b_edges.py` | **新**，14 条边界用例 |
+| `docs/doc-sections.json` | 20 份 / **569 节**（accept 刷新）|
+| `docs/b-delivery.md` | 4.47 + 4.48 |
+| `docs/b-final-delivery.md` | 数字更新 + 覆盖率小节 |
+
+**README 仍不带**（主干索引行在 A 那里，覆盖会丢）。请把 `1315 用例通过` 更新为 `1329`。
+
+**本轮结果：1329 passed / 1222 定义 / 238 条目；七项验收全 PASS。**
+
+---
+
 ## 五、需要其他成员确认的点
 
 | 编号 | 事项 | 找谁 | 我的建议 |

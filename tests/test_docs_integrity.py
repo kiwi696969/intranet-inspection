@@ -115,3 +115,47 @@ def test_watched_docs_all_exist_in_repo():
     """受监控清单里写了一份不存在的文档，等于静默少守一份。"""
     missing = [rel for rel in ds.WATCHED if not (REPO / rel).is_file()]
     assert missing == [], f"清单里有不存在的文档：{missing}"
+
+# ------------------------------------------------------------------ 未登记的文档
+
+
+def test_real_repo_has_no_unregistered_docs():
+    """仓库里 docs/ 下每个 .md 都在 WATCHED 里（a-* 除外），否则它丢了也不会红。"""
+    assert ds.unregistered(REPO) == []
+
+
+def test_unregistered_doc_is_flagged(tmp_path, monkeypatch):
+    """新写一份 .md 忘了登记 —— 快照里没有它，章节检查永远看不见它。"""
+    root = _mini_repo(tmp_path, keep=4)
+    (root / "docs" / "zzz-new-doc.md").write_text("### 1.1 新文档\n", encoding="utf-8")
+    monkeypatch.setattr(ds, "ROOT", root)
+    monkeypatch.setattr(ds, "SNAPSHOT", root / "docs" / "doc-sections.json")
+
+    assert ds.unregistered(root) == ["zzz-new-doc.md"]
+    assert ds.main([]) == 1
+
+
+def test_accept_cannot_bypass_unregistered(tmp_path, monkeypatch):
+    """`--accept` 只刷新已登记文档，不会替你登记新文件 —— 所以它也必须红。"""
+    root = _mini_repo(tmp_path, keep=2)
+    (root / "docs" / "zzz-new-doc.md").write_text("### 1.1 新文档\n", encoding="utf-8")
+    before = (root / "docs" / "doc-sections.json").read_text(encoding="utf-8")
+    monkeypatch.setattr(ds, "ROOT", root)
+    monkeypatch.setattr(ds, "SNAPSHOT", root / "docs" / "doc-sections.json")
+
+    assert ds.main(["--accept"]) == 1
+    after = (root / "docs" / "doc-sections.json").read_text(encoding="utf-8")
+    assert before == after, "被拦下时不该顺手把快照改了"
+
+
+def test_a_prefix_docs_are_exempt(tmp_path):
+    """a-* 是 A 的个人交付/合并记录，不进清单（边界，不越权）。"""
+    root = _mini_repo(tmp_path, keep=4)
+    (root / "docs" / "a-merge-x.md").write_text("## 一、合并说明\n", encoding="utf-8")
+
+    assert ds.unregistered(root) == []
+
+
+def test_registered_doc_is_not_unregistered(tmp_path):
+    root = _mini_repo(tmp_path, keep=4)
+    assert ds.unregistered(root) == []

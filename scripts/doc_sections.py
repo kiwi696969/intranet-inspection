@@ -9,6 +9,7 @@ README 与 `b-delivery.md` 各被旧副本覆盖过一次，两次都是：文�
 所以这里记一份章节清单，检查规则只有一条：
 
 > **快照里出现过的章节，现在必须还在。**（新增允许，删除一律红。）
+> 以及：**`docs/` 下每个 `.md` 都必须登记进 `WATCHED`**（`a-*` 除外）—— 没登记 = 快照看不见 = 永远不红。
 
 不比较哈希、不比较正文 —— 正文会正常改写，章节号只会往前走。
 
@@ -36,16 +37,32 @@ WATCHED = (
     "docs/b-delivery.md",
     "docs/m8-acceptance.md",
     "docs/m8-defense-script.md",
-    # 2026-12-16 合 v23 + C 的 12-11 补丁时补入：C 的文档也会被整包/补丁覆盖，
-    # 两次「补丁没进包」都表现为文件不在一处；纳入快照后，章节被删会直接红。
+    # 12-16 合并时扩充（跟主干 7520c2a 一致）：
     "docs/b-final-delivery.md",
-    "docs/c-changes-20261113.md",
     "docs/c-compliance-guide.md",
+    "docs/c-retrospective.md",
     "docs/c-delivery.md",
     "docs/c-manual.md",
-    "docs/c-retrospective.md",
     "docs/c-test-report.md",
+    "docs/c-changes-20261113.md",
+    # 12-16 第二轮扩充：此前未登记的共享文档一并纳入（这样"新增 .md 忘了登记"才会红）
+    "docs/alert-severity.md",
+    "docs/c-changes-20261112.md",
+    "docs/checker-integration.md",
+    "docs/contract.md",
+    "docs/event-fields.md",
+    "docs/lab.md",
+    "docs/log-sources-survey.md",
+    "docs/log-sources.md",
+    "docs/m8-offline-deploy.md",
+    "docs/requirements.md",
 )
+
+#: 前缀排除：`a-*` 是 A 的个人交付/合并记录，由作者自己保证（A 的边界，不越权收进清单）。
+UNTRACKED_PREFIXES = ("a-",)
+#: 单文件排除：`m8-product-readiness.md` 是 A 的 AC 对照单页（12-10 加进主干，我的树里没有）。
+#: 同理——作者自己保证，不收进清单；否则在主干上跑这条检查会因它红。
+UNTRACKED_NAMES = ("m8-product-readiness.md",)
 
 #: 章节标题里"会被有意重写"的部分不参与比对：编号与标题文字保留，其余忽略。
 _HEADING = re.compile(r"^(#{2,3})\s+(.+?)\s*$", re.MULTILINE)
@@ -89,11 +106,44 @@ def missing_sections(root: Path = ROOT, snapshot_path: Path | None = None) -> di
     return problems
 
 
+def unregistered(root: Path = ROOT) -> list[str]:
+    """``docs/`` 下没进快照的 ``.md``。
+
+    这条补的是"闸的边界"那一类漏：新文档没登记 = 快照里没有它 = 章节检查永远看不见它。
+    快照里没登记的文档，写再多、丢再多次都不会红 —— 所以"必须登记"本身要能被检查。
+    排除 ``a-*``（A 的个人交付/合并记录，由作者自己保证）。
+    """
+    docs = root / "docs"
+    if not docs.is_dir():
+        return []
+    known = {Path(rel).name for rel in WATCHED}
+    return sorted(
+        path.name
+        for path in docs.glob("*.md")
+        if path.name not in known
+        and path.name not in UNTRACKED_NAMES
+        and not path.name.startswith(UNTRACKED_PREFIXES)
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="文档章节快照：只增不减")
     parser.add_argument("--accept", action="store_true", help="把当前章节写进快照（覆盖旧快照）")
     parser.add_argument("--json", action="store_true", help="机器读的输出")
     args = parser.parse_args(argv)
+
+    # 未登记的文档 = 快照看不见它 = 以后它丢了也不会红。先拦下来，accept 也不能绕过：
+    # accept 只会刷新"已登记"的文档，不会替你登记新文件。
+    unreg = unregistered(ROOT)
+    if unreg:
+        if args.json:
+            print(json.dumps({"ok": False, "unregistered": unreg}, ensure_ascii=False, indent=2))
+        else:
+            print("docs/ 下有未登记进快照的 .md（章节检查看不见它们）：")
+            for name in unreg:
+                print(f"  - docs/{name}")
+            print("请在 scripts/doc_sections.py 的 WATCHED 里登记后重跑 --accept（a-* 单人文档除外）。")
+        return 1
 
     # 传参而不是吃默认值：`root: Path = ROOT` 是**定义时**绑定的，测试里 monkeypatch
     # 换掉模块常量后默认值仍指向旧路径 —— 这个坑让"该红不红"的用例当场失效过。
