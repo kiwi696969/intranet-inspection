@@ -1,7 +1,7 @@
 {
   "version": 1,
   "algorithm": "sha256",
-  "created_at": "2026-12-19T15:38:22.555271+00:00",
+  "created_at": "2026-12-20T02:51:52.181876+00:00",
   "root": "C:/Users/huawei/WorkBuddy/2026-11-04-19-25-51/intranet-inspection",
   "entries": {
     "README.md": "f2bc7811c0c8a698fc6f7a6fd9857a7079d444511f7c3de53b8ae2de0f07b2bc",
@@ -28,7 +28,7 @@
     "docs/c-delivery.md": "36625b22b84594963355cc432e4b15f35b160accaa58f05375f90141b5515964",
     "docs/c-manual.md": "83ed98c78203d39689f9a5d0837d4d096e901575caf40acc4d15966666f35ebc",
     "docs/c-retrospective.md": "9d961123660a3f570c67aa5dc632bbfe90bcd78aef25f2f75e0b348ad14ab2c9",
-    "docs/c-test-report.md": "241113a52b81721bd0dd245a4a163452607c96e9a4c2e1c90736f44dbdccba92",
+    "docs/c-test-report.md": "2e1725b406d3eaf02b7a9979cd968d70af1957a55626637775da3cb1865bb24a",
     "docs/checker-integration.md": "ccc3c0213f0f5a491bc16ba04f266f0d27e84d3ecbbbb355fabf6bd03e4c21ae",
     "docs/contract.md": "177d869ac5f880aa4e94c650f6288d84a291500bac048c9f2a039b79e025b9c8",
     "docs/doc-sections.json": "d71bad94bcb9133fb125b0971b035c47fea77340daa06d75c55c34c84bfabe49",
