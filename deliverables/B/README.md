@@ -3,16 +3,17 @@
 | 项 | 值 |
 |---|---|
 | 成员 | 圈圈🦔（B 侧：数据采集 / 预处理 / 哈希校验 / 快照回放 / 增量语义 / 交付文档与验收支撑） |
-| 基准主干 | `3e93c88`（B 12-17 补丁 + C 12-18 文档补丁已合）；本次 PR 基于 `97e889c`（已含 `deliverables/C/`） |
-| 全量用例 | **1329 passed / 1222 定义**（88 个测试文件） |
-| 覆盖率 | **B 模块 94%**（3148 行，漏 182）；全仓 94%（7593 句，未覆盖 448） |
-| 交付包 | **238 条目 / 无编译产物**（`packages/intranet-inspection-integrated-v24.zip`） |
-| 文档闸 | `doc_sections` 20 份 / 569 节一致；`trust verify --delivery --fail-on missing` 无缺失 |
-| 验收 | `acceptance --quick` 6/6 PASS；完整 `acceptance` 七项全 PASS |
+| 基准主干 | `f5d7c4d`（PR #2 已合入 `deliverables/B/`；A 侧 README 用例数 1329→1344） |
+| 全量用例 | **1344 passed / 1237 定义**（90 个测试文件） |
+| 覆盖率 | **B 模块 94%**（12-17 读数：3148 行，漏 182）；全仓 94%（7593 句，未覆盖 448，12-20 C 侧复测） |
+| 交付包 | **v24 238 条目 / 无编译产物**（`packages/intranet-inspection-integrated-v24.zip`）；主干当前打包复检 330 条目 |
+| 文档闸 | `doc_sections` 章节快照一致；`trust verify --delivery --fail-on missing` 无缺失 |
+| 验收 | `acceptance --quick` 6/6 PASS；完整 `acceptance` 七项全 PASS（C 12-20 在 Kali 2023 实测 7/7） |
 | 上传时间 | 2026-12-20 |
+| 最近同步 | 2026-12-20 13:2x：随主干 `f5d7c4d` 刷新 4 个镜像文件与上述数字（见文末「留档同步」） |
 
-> 与 `deliverables/C/` 同一约定：**只新增 `deliverables/B/` 目录，不动其它文件**；请组长审阅后合并。
-> 本仓库 `main` 已含完整代码树与 `deliverables/C/`；下面的 zip 是 B 侧交付**留档**（与主干 `docs/` 同源），不是给本仓库打的补丁。
+> 与 `deliverables/C/` 同一约定：**只动 `deliverables/B/` 目录，不动其它文件**；请组长审阅后合并。
+> 本仓库 `main` 已含完整代码树、`deliverables/B/` 与 `deliverables/C/`；下面的 zip 是 B 侧交付**留档**（与主干 `docs/` 同源），不是给本仓库打的补丁。
 
 ---
 
@@ -60,21 +61,21 @@
 ## 证据命令（在开发机、装好依赖后）
 
 ```bash
-python -m pytest -q                                   # 1329 passed / 1222 定义
+python -m pytest -q                                   # 1344 passed / 1237 定义
 python scripts/acceptance.py --quick                  # 6/6 PASS（跳过 pytest）
 python scripts/acceptance.py                         # 七项验收，含两轮差异
 python scripts/doc_sections.py                       # 章节快照一致（没有章节被删）
 python -m intranet_inspection.cli trust verify --delivery --fail-on missing
 python -m intranet_inspection.cli trust verify       # 代码面与台账一致
-python tools/check_tests_unique.py                   # 88 文件 / 1222 定义，无同名覆盖
-python scripts/package.py -o dist/v24.zip            # 238 条目、编译产物 0 个
+python tools/check_tests_unique.py                   # 90 文件 / 1237 定义，无同名覆盖
+python scripts/package.py -o dist/v24.zip            # v24 包 238 条目；主干打包复检 330 条目，编译产物 0 个
 python -m intranet_inspection.cli diff --from A --to B --json   # FR-8.3 两轮差异
 python -m intranet_inspection.cli baseline export/import         # FR-3.4 导出导入
 python -m intranet_inspection.cli trust accept|verify|show       # FR-3.5 工具自身完整性
 ```
 
-> `trust verify --delivery` 会列出 5 个**正常内容修改**（README、b-delivery、b-final-delivery、doc-sections.json、doc_sections.py），
-> 这是 12-17 补丁带来的预期 drift；`--fail-on missing` 只对**文件缺失**判红，符合「文档被旧副本整体覆盖」的检测目标。
+> 在 `f5d7c4d` 上实跑 `trust verify --delivery` 列出 2 个**正常内容修改**（`docs/doc-sections.json`、`scripts/soak.py`）；
+> `--fail-on missing` 只对**文件缺失**判红，符合「文档被旧副本整体覆盖」的检测目标，这 2 个 modified 按设计不拦、无需 `accept`。
 
 ## 机器闸（防文档静默回退）
 
@@ -89,3 +90,20 @@ python -m intranet_inspection.cli trust accept|verify|show       # FR-3.5 工具
 - Windows 目录权限位采不到；只认 `\n` 换行；哈希断点复用信 `size+mtime(+inode)`；等保 6 条控制点未覆盖（5/11）。
 - `Event.fields` 12 键全预填换取 checker 不必区分「键不存在 / 键为空」，有约 15% 上限的内存代价（实测否定 A 的 M7 方案 a）。
 - `trust` 只能**检测**回退，不能阻止。
+
+## 留档同步（2026-12-20，随主干 `f5d7c4d`）
+
+PR #2 合并后主干又有动作：A 的 `3dab6bc`（权限用例显式 chmod、演示期望对齐、重签交付台账）与 `f5d7c4d`（README 用例数 1329→1344），以及 C 12-18 文档补丁的章节快照在主干刷新。本目录是「某一时点的交付留档」，为免与主干漂移，把 4 个镜像文件同步到主干版本：
+
+| 文件 | 变化 |
+|---|---|
+| `docs/m8-acceptance.md` | 演示期望 11 条 → **14 条**（high 10 / medium 3 / low 1），M3 行同步 |
+| `tests/test_snapshot_mode.py` | 权限用例显式 `chmod(0o644)`；Kali 默认 `umask 002` 不再误报 |
+| `docs/doc-sections.json` | 补 `c-delivery.md` §24 与 `c-changes-20261113.md` §16 的章节快照 |
+| `trust/delivery-manifest.json` | 同步 A 重签后的交付面台账 |
+
+同时把 README 的用例数 / 定义数 / 测试文件数 / 打包复检条目数刷新到 `f5d7c4d` 实测口径（**1344 / 1237 / 90 / 330**）。
+
+**第二个 commit（B 侧总表数字对齐）**：主干 `docs/b-final-delivery.md` 的过期数字一并刷新到同一口径 —— 1329→**1344**、1222→**1237**、88→**90** 测试文件、32→**35** 文档、238→**330** 打包复检、交付说明 4.46→**4.48**、已知局限 9→**10** 条；并用 `inspect trust accept --delivery` 重签 `var/trust/delivery-manifest.json`（52 个文件），`trust verify --delivery` 严格模式与 `--fail-on missing` 均为「一致」。本目录中 `docs/b-final-delivery.md` 与 `trust/delivery-manifest.json` 两个镜像已同步。
+
+因此本 PR 范围是 `deliverables/B/` + 主干这 2 个文件（`docs/b-final-delivery.md`、`var/trust/delivery-manifest.json`），**其余主干文件未动**。

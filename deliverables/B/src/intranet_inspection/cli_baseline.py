@@ -235,8 +235,6 @@ def import_bundle(
         )
         raise typer.Exit(code=2)
 
-    # 先建目录：`Baseline.save()` 不会替你 mkdir，导入到一个还不存在的位置是常见用法
-    # （比如先导到 `var/baseline/imported.json` 再比对，确认无差异后才替换生效基线）。
     target.parent.mkdir(parents=True, exist_ok=True)
     data.save(str(target))
     typer.echo(f"已导入 {len(data.entries)} 条到 {target}（算法 {data.algorithm}）")
