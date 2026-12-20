@@ -47,7 +47,7 @@ python scripts/acceptance.py --quick  # 跳过 pytest，只跑其余五项（约
 |---|---|---|---|
 | **M1** 框架与契约 | 接口契约冻结、三铁律 | `docs/contract.md`；`tests/test_models.py`、`test_reader_file.py` | 完成 |
 | **M2** 配置解析与日志读取 | 配置能解析、日志能读 | `config/schema.py` + `tests/test_config_*.py`（5 个文件）；`reader/` + `tests/test_reader_*.py`（9 个文件） | 完成 |
-| **M3** 预处理·哈希·状态缓存 | 一条构造的异常日志走完全链路并产出一条带分级的告警；改动过的文件报"内容修改"而非"新增" | `acceptance.py` 第 4 项（11 条带等级告警）；`test_diff_detects_modified` / `test_diff_detects_added_and_deleted` | 完成 |
+| **M3** 预处理·哈希·状态缓存 | 一条构造的异常日志走完全链路并产出一条带分级的告警；改动过的文件报"内容修改"而非"新增" | `acceptance.py` 第 4 项（14 条带等级告警）；`test_diff_detects_modified` / `test_diff_detects_added_and_deleted` | 完成 |
 | **M4** 多线程巡检引擎 | 并发跑多检查项、单任务卡死不拖垮整轮、每类任务耗时可见、不得 `readlines()` 全量载入 | `runner.py:284` ThreadPool；`:578` timeout + `blocked_tasks()`；`TaskResult.duration_ms`；`grep -rn readlines src/` 零命中 | 完成 |
 | **M5** 证据链与快照回放 | 每条告警给出文件+行号+匹配片段+可复现命令；历史快照重放得一致结果 | 报告每条的 `Evidence`（`locations` / `raw_lines` / `reproduce`）；`acceptance.py` 第 5 项（真机 13 ↔ 回放 13，逐条指纹一致） | 完成 |
 | **M6** 等保映射与集成 | 一条命令完成"读配置→增量→告警→报告"，产出 HTML 与合规矩阵 | `inspect report -c <cfg>` 一次产出 md + html + json（三份都带矩阵）；`acceptance.py` 第 3、4 项全 PASS；`run` / `report` 的抑制口径已统一（局限 4 闭环） | **已完成（11-21）**：C 已落 `compliance.yaml` 与 17 个文件（补丁 `PMXuVhHAWNnw`），矩阵 **5/11**；`run`/`report` 抑制口径已统一（局限 4 闭环）。**同时订正了一个存在 13 天的错误：三级控制点是 11 个（缺 `.8 数据保密性`），此前一律按 10 个在做** —— 所以是「5/11」而不是「5/10」，分母也修了 |
@@ -67,7 +67,7 @@ python scripts/demo_site.py --tamper --snapshot
 # ② 一次跑完：巡检 → 告警 → 报告（md + html + json）
 #  --fresh = 现场跑一轮；不带它默认回放状态库里的最近一轮快照
 inspect report -c var/demo/config.yaml --dry-run --fresh
-#   期望：告警 11 条（high 8 / medium 2 / low 1 / info 0）、结论完整 否（2 项未判定）
+#   期望：告警 14 条（high 10 / medium 3 / low 1 / info 0）、结论完整 否（2 项未判定）
 
 # ③ 再来一轮并**回放**它：新版默认就回放，不带 --fresh
 inspect report -c var/demo/config.yaml --dry-run
@@ -79,7 +79,7 @@ inspect report -c var/demo/config.yaml --dry-run
 
 # ④.5 两轮差异：证明"告警变 0"不等于"问题消失"
 inspect diff -c var/demo/config.yaml
-#   期望：新增 0 / 消失 0 / 未判定 0 / 不变 16 —— 一条都没少
+#   期望：新增 0 / 消失 0 / 等级变化 0 / 未判定 0 / 不变 14 —— 一条都没少
 
 # ⑤ 回放：同一份快照 + 同一个 checker，结论逐条一致（指纹相同）
 python scripts/acceptance.py --quick
