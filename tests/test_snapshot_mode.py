@@ -133,6 +133,9 @@ def test_perm_scan_on_non_posix_platform_yields_info_not_high(tmp_path):
     target = tmp_path / "etc" / "passwd"
     target.parent.mkdir(parents=True)
     target.write_text("root:x:0:0::/root:/bin/bash\n", encoding="utf-8")
+    # 显式 chmod：umask 002 时新文件是 0664（同组可写，PermScan 会按 MEDIUM 报）
+    # —— 测试要钉的是"0644 合规"，不能把宿主 umask 混进期望值（Kali 默认 umask 002 实测踩到）。
+    target.chmod(0o644)
 
     reader = FileReader(root=tmp_path)
     findings = PermScan(PermScanParams(paths=["etc/passwd"])).run(Context(reader=reader, dry_run=True))

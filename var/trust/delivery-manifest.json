@@ -1,7 +1,7 @@
 {
   "version": 1,
   "algorithm": "sha256",
-  "created_at": "2026-12-20T03:16:41.609366+00:00",
+  "created_at": "2026-12-20T05:08:03.705015+00:00",
   "root": "C:/Users/huawei/WorkBuddy/2026-11-04-19-25-51/intranet-inspection",
   "entries": {
     "README.md": "f2bc7811c0c8a698fc6f7a6fd9857a7079d444511f7c3de53b8ae2de0f07b2bc",
@@ -37,7 +37,7 @@
     "docs/lab.md": "3b158308d39bfe252aa6d6f20a0522d85ed1206b9e8506803534d3d2153afa47",
     "docs/log-sources-survey.md": "ffc456eaa05a4be56b3276b842eca02248fc9e159811d255f7ddbe183f79b058",
     "docs/log-sources.md": "8733e70a794dd15e7338347cbb0c51a434184f8eb246abb667ed43e396d8ebcf",
-    "docs/m8-acceptance.md": "7052f7befd52622b26e3007629ed4004005d4a2a11e0b8d3cf3b399d2865c98b",
+    "docs/m8-acceptance.md": "0207c5d06069110b0ac3a0c5bca1e729984824998803e1079fbe8ef7661b1f18",
     "docs/m8-defense-script.md": "e853add509a8fc1e75f8acd3c1c491aa6127eb6b6d0c33b117fee9bb14e133bf",
     "docs/m8-offline-deploy.md": "714561b93b117a6aef62f33452cf935a32008022065f7652988c1f89e6948f2f",
     "docs/m8-product-readiness.md": "23db17efad0e4d813a1cec699552ffb8e3a42672b9a3fbbd9f3da1d8855812f8",
