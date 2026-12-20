@@ -1,0 +1,61 @@
+内网安全巡检与日志告警系统 | Windows x64 / Python 3.10.11
+固定基线 bad07fd3677d1f0268b02f3525a19ae4f6cfa397 | M10 前 7cd55a4 | 本地交付 2e41bc7
+一、问题与证据
+1. 7cd55a4 src/intranet_inspection/web/__init__.py:76–107 仅提供读取，无处置历史。演示第二轮仍命中 14 个被抑制的指纹，不能确认已修复。
+2. 同文件:87–107 轮次与报告提供结果统计，未解释评分。第一轮 14 个告警，第二轮 0 个告警，另有 14 个被抑制。仅以新告警计分将由 36 误升到 96。
+3. scripts/acceptance.py --quick 的六项结果见下方，覆盖流程与一致性，未对照业务标签统计误报、漏报。
+二、补丁
+本分支已包含代码变更，可用 git diff 7cd55a4 2e41bc7 查看本次功能补丁。
+新增 src/intranet_inspection/web/review.py:47 逐项计分、:84 核对关闭条件、:108 事务内记录状态。cli.py:724 可选处置与权重。
+新增 src/intranet_inspection/evaluation.py:48 计算指标、:58 运行合成样本，cli.py:751 提供 evaluate，tests/test_m10.py 覆盖 13 项。
+三、验证命令和实际输出节选（已激活相应虚拟环境）
+python -m pytest -q
+1365 passed, 2 warnings in 40.57s
+警告来自 OpenTelemetry 与 Starlette 的弃用提示。
+python -m pytest -q --cov=intranet_inspection --cov-fail-under=90
+TOTAL                                                 7906    468    94%
+Required test coverage of 90% reached. Total coverage: 94.08%
+1365 passed, 2 warnings in 69.13s (0:01:09)
+python scripts/doc_sections.py
+章节快照一致（没有章节被删）
+python scripts/acceptance.py --quick （独立源码副本）
+
+检查项       结果   关键数字 / 失败原因
+----------------------------------------------------
+12 条规则装配  PASS   12 条规则产出结论
+等保映射自检    PASS   规则 12 条（启用 12 / 未启用 0）/ 映射 12 条 / 条款 11 个
+端到端巡检     PASS   告警      14 条（high 10 / medium 3 / low 1 / info 0） 结论完整  否（2 项未判定）
+回放一致性     PASS   真机 16 条 / 回放 16 条，指纹一致
+两轮差异      PASS   新增 0、消失（确认修复） 0、等级变化 0、未判定 0、不变 16
+打包复检      PASS   354 条目、编译产物 0 个
+
+验收通过：6 项全部 PASS（本次跳过 pytest）
+inspect evaluate （逐项完整输出见 m10-evaluation.json）
+{
+  "TP": 11,
+  "FP": 1,
+  "TN": 11,
+  "FN": 1,
+  "accuracy": 0.916667,
+  "precision": 0.916667,
+  "recall": 0.916667,
+  "fpr": 0.083333,
+  "f1": 0.916667
+}
+仅两组合成样本，不能外推生产环境。
+本机 Edge 隔离处置验证，移动端宽度单位为像素
+7 390
+8 390
+9 390
+0 390
+M10 browser checks PASS
+本机 HTTP 测量（每项30次，响应字节、中位数毫秒、P95毫秒）与巡检库文件前后比对
+runs 235 6.3 8.18
+report?run_id=20261220-061500-90ca 46230 45.5 78.47
+report?run_id=20261220-061500-90ca&output=json 46329 35.79 66.79
+trend 287 79.08 100.95
+DB a788586af957dc1d4dc4262da9888443cbde70d73508cf6f77ca0b15623af34f a788586af957dc1d4dc4262da9888443cbde70d73508cf6f77ca0b15623af34f True
+独立 Windows 演示包
+python -m pip install --no-index --find-links wheelhouse "intranet-inspection[web]"
+python -m pip check
+No broken requirements found.
