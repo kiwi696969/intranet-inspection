@@ -28,3 +28,8 @@ inspect web -c var/demo/config.yaml
 
 已附带静态资源。修改界面后，在 frontend 目录使用 Node 22.12+ 或 24 运行 npm ci 和 npm run build，产物写入 src/intranet_inspection/web/static。发布时一并提交源码、锁文件与产物。
 后端测试在仓库根目录安装 .[dev] 后运行 python -m pytest tests/test_web.py -q。
+# 黑色终端界面
+
+在概览中，扫描图按快照记录顺序投影前 48 条，位置只为分散标记，不表示网络位置或时间。圆点颜色代表等级，点击或键盘聚焦后按回车查看证据。按 / 打开告警检索。完整记录以告警中心为准。
+
+界面回归使用已有的两轮演示快照（运行快速验收可生成）和默认本地端口。开发环境另装 playwright 及 Edge 后在仓库根目录执行 node frontend/smoke.cjs，测试无需外部站点。

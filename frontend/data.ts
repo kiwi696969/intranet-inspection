@@ -69,10 +69,10 @@ export type Report = {
   extra: { compliance_problems: string[]; snapshot_replay: string }
 }
 export const levels = {
-  high: ['高危', '#f15b64'],
-  medium: ['中危', '#ffac43'],
-  low: ['低危', '#2ac1a1'],
-  info: ['信息', '#5885ff'],
+  high: ['高危', '#ff606f'],
+  medium: ['中危', '#ffbc53'],
+  low: ['低危', '#59e3e5'],
+  info: ['信息', '#c3adff'],
 } as const
 export const keys = Object.keys(levels) as Level[]
 const names: Record<string, string> = {
@@ -97,3 +97,6 @@ export async function read<T>(url: string): Promise<T> {
     throw new Error((await response.json().catch(() => ({}))).detail || '无法读取数据，请重试。')
   return response.json()
 }
+
+// 只压缩列表里的路径，原始证据仍在详情中。
+export const shortTitle = (title: string) => title.replace(/([A-Z]:[\\/]).*?([\\/]etc[\\/])/i, '…$2')

@@ -1,9 +1,8 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, watch, nextTick } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import {
   LayoutDashboard,
   BellRing,
-  ShieldCheck,
   History,
   Database,
   ClipboardCheck,
@@ -28,7 +27,17 @@ import {
   ChevronLeft,
 } from 'lucide-vue-next'
 import Charts from './Charts.vue'
-import { keys, levels, read, ruleName, localTime, type Report, type Alert, type Run } from './data'
+import {
+  shortTitle,
+  keys,
+  levels,
+  read,
+  ruleName,
+  localTime,
+  type Report,
+  type Alert,
+  type Run,
+} from './data'
 
 const nav = [
   ['安全概览', LayoutDashboard],
@@ -110,7 +119,31 @@ async function show(a: Alert) {
   await nextTick()
   detail.value?.showModal()
 }
-onMounted(() => load())
+const query = ref<HTMLInputElement>()
+async function quickFind() {
+  if (!data.value || detail.value?.open || help.value?.open) return
+  go(1)
+  await nextTick()
+  query.value?.focus()
+}
+function shortcut(e: KeyboardEvent) {
+  if (
+    e.key === '/' &&
+    !(e.target instanceof HTMLInputElement) &&
+    !(e.target instanceof HTMLSelectElement) &&
+    !e.ctrlKey &&
+    !e.altKey &&
+    !e.metaKey
+  ) {
+    e.preventDefault()
+    quickFind()
+  }
+}
+onMounted(() => {
+  window.addEventListener('keydown', shortcut)
+  load()
+})
+onBeforeUnmount(() => window.removeEventListener('keydown', shortcut))
 </script>
 
 <template>
@@ -118,8 +151,12 @@ onMounted(() => load())
     <button v-if="open" class="veil" aria-label="关闭菜单" @click="open = false"></button>
     <aside>
       <div class="brand">
-        <div class="mark"><ShieldCheck :size="30" /></div>
-        巡安 <span>Inspect</span>
+        <div class="mark">
+          <svg viewBox="0 0 36 36" width="35" fill="none" stroke="currentColor" stroke-width="3">
+            <path d="M3 12V4h10m10 0h10v8M3 24v8h10m10 0h10v-8M9 12l7 6-7 6m10 0h8" />
+          </svg>
+        </div>
+        巡安 <span>INSPECT</span>
       </div>
       <nav>
         <template v-for="([title, icon], i) in nav" :key="title">
@@ -142,8 +179,12 @@ onMounted(() => load())
     <main>
       <header>
         <button class="icon" @click="open = !open" aria-label="切换导航"><PanelLeft /></button>
-        <span class="crumb">内网安全巡检 <ChevronRight :size="15" /></span>{{ nav[page][0] }}
+        <span class="crumb">内网安全巡检与日志告警系统 <ChevronRight :size="15" /></span
+        >{{ nav[page][0] }}
         <div class="right">
+          <button class="quick" v-if="data" @click="quickFind">
+            <Search :size="14" /> 检索告警 <kbd>/</kbd>
+          </button>
           <span class="state" :class="{ bad: error }"
             ><i></i>{{ error ? '读取异常' : busy ? '正在读取' : '本地服务在线' }}</span
           >
@@ -164,7 +205,7 @@ onMounted(() => load())
       <article :aria-busy="busy">
         <div class="toolbar">
           <div>
-            <h1>{{ nav[page][0] }}</h1>
+            <h1><em>&gt;_</em> {{ nav[page][0] }}</h1>
             <div class="sub" v-if="data">
               <Server :size="15" />{{ data.meta.host }} <span>·</span> 快照回放 <span>·</span>
               {{ data.meta.platform }}
@@ -205,6 +246,11 @@ onMounted(() => load())
             {{ data.extra.compliance_problems.join('；') }}
           </p>
           <template v-if="page === 0">
+            <div class="runline">
+              <code>RUN / {{ data.meta.run_id }}</code
+              ><span>{{ data.meta.conclusion_complete ? '结论完整' : '结论不完整 · 需复核' }}</span
+              ><b></b><code>READ ONLY</code>
+            </div>
             <div class="metrics">
               <button @click="go(1)">
                 <span class="tile"><BellRing /></span>告警记录 <b>{{ items.length }}</b><small
@@ -228,6 +274,7 @@ onMounted(() => load())
               </button>
             </div>
             <Charts
+              @show="show"
               :key="data.meta.run_id"
               :items="items"
               @level="filter('level', $event)"
@@ -247,6 +294,7 @@ onMounted(() => load())
               <label
                 ><Search :size="16" /><input
                   type="search"
+                  ref="query"
                   placeholder="搜索告警、规则或主机"
                   v-model="search"
               /></label>
@@ -284,7 +332,7 @@ onMounted(() => load())
                     <td>
                       <span class="tag" :class="a.severity"><i></i>{{ levels[a.severity][0] }}</span>
                     </td>
-                    <td :title="a.title">{{ a.title }}</td>
+                    <td :title="a.title">{{ shortTitle(a.title) }}</td>
                     <td>{{ ruleName(a.rule_id) }}</td>
                     <td>
                       <span class="muted" v-if="a.suppressed_reason"><BellOff :size="14" />已抑制</span
