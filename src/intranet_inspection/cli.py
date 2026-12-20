@@ -717,5 +717,24 @@ def state_reset(
     )
 
 
+@app.command()
+def web(
+    config: Optional[str] = typer.Option(None, "--config", "-c", help="巡检配置文件"),
+    port: int = typer.Option(8000, "--port", min=1, max=65535, help="本机端口"),
+) -> None:
+    """打开本机只读看板，查看已保存的巡检快照。"""
+    try:
+        import uvicorn
+        from .web import create_app
+    except ImportError as exc:
+        console.print(f"请安装 Web 依赖：python -m pip install '.[web]'（{exc}）", markup=False)
+        raise typer.Exit(1) from None
+    loaded, error = check_config(config)
+    if error or loaded is None:
+        console.print(error or "配置校验失败", markup=False)
+        raise typer.Exit(1)
+    uvicorn.run(create_app(loaded), host="127.0.0.1", port=port, proxy_headers=False)
+
+
 if __name__ == "__main__":
     app()

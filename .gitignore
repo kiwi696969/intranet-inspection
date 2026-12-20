@@ -10,6 +10,7 @@ build/
 # 测试
 .pytest_cache/
 .coverage
+node_modules/
 htmlcov/
 # 样本生成器产出（make_huge_log.py / make_rotation_fixtures.py），体积大、可重建
 tests/fixtures/logs/_generated/

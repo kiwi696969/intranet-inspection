@@ -25,6 +25,7 @@ from pathlib import Path
 
 #: 目录名命中即整棵剪掉
 EXCLUDE_DIRS = {
+    "node_modules",
     "__pycache__",
     ".pytest_cache",
     ".mypy_cache",

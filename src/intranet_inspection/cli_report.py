@@ -222,21 +222,8 @@ def _load_payload(loaded: LoadedConfig, run_id: Optional[str]) -> dict[str, Any]
 
 
 # ------------------------------------------------------------------ 共用尾部
-def _render(
-    loaded: LoadedConfig,
-    result: Any,
-    *,
-    out_dir: Optional[str],
-    keep: Optional[int],
-    host: Optional[str],
-    fallback_compliance: Path,
-    replay: bool,
-) -> ReportOutcome:
-    """把一份 ``RunResult`` 走完告警 → 合规矩阵 → 落盘。
-
-    两种来源共用这一段，唯一的差别在**通道**与**流水线的去重状态**：
-    现场跑要投递（且只投一次）、回放两样都不碰。
-    """
+def _prepare_bundle(loaded: LoadedConfig, result: Any, fallback_compliance: Path, replay: bool):
+    """CLI 和只读看板共用回放口径，不在此处投递或生成报告文件。"""
     app = loaded.app
 
     cmap: ComplianceMap = load_compliance(
@@ -282,6 +269,26 @@ def _render(
             enabled_rule_ids=enabled or None,
         )
     bundle = bundle_from_result(result, pipeline=pipeline, replay=replay)
+    return bundle, pipeline, cmap, problems
+
+
+def _render(
+    loaded: LoadedConfig,
+    result: Any,
+    *,
+    out_dir: Optional[str],
+    keep: Optional[int],
+    host: Optional[str],
+    fallback_compliance: Path,
+    replay: bool,
+) -> ReportOutcome:
+    """把一份 ``RunResult`` 走完告警 → 合规矩阵 → 落盘。
+
+    两种来源共用这一段，唯一的差别在**通道**与**流水线的去重状态**：
+    现场跑要投递（且只投一次）、回放两样都不碰。
+    """
+    app = loaded.app
+    bundle, pipeline, cmap, problems = _prepare_bundle(loaded, result, fallback_compliance, replay)
 
     finished_at = getattr(result, "finished_at", None)
     # 存"本地时间的人读格式"而不是 ISO：这个字段只用于展示（终端与报告头），
