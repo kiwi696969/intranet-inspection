@@ -7,10 +7,12 @@
 
 from __future__ import annotations
 
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from jinja2 import Environment
 
 from intranet_inspection.alert import RULE_ID_DATA_SOURCE_MISSING, AlertPipeline
 from intranet_inspection.compliance import build_matrix, load_compliance
@@ -159,6 +161,33 @@ def test_html_report_is_self_contained(bundle, cmap) -> None:  # noqa: ANN001
     assert "证据链" in html and "未读到" in html
     # autoescape 生效：日志里的 < 不该被当成标签
     assert "&lt;" in html or "<script" not in html
+
+
+@pytest.mark.parametrize(("render", "name"), [
+    (render_markdown, "report.md.j2"),
+    (render_html, "report.html.j2"),
+])
+def test_template_reuse_and_reload(tmp_path, monkeypatch, render, name):
+    monkeypatch.setattr("intranet_inspection.report.generator.TEMPLATE_DIR", tmp_path)
+    template = tmp_path / name
+    template.write_text("v1 {{ host }}", encoding="utf-8")
+    compiled = []
+    original = Environment.compile
+
+    def count_compile(self, *args, **kwargs):
+        compiled.append(1)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Environment, "compile", count_compile)
+    assert render({"host": "alpha"}) == "v1 alpha"
+    assert render({"host": "beta"}) == "v1 beta"
+    assert len(compiled) == 1
+
+    # 显式推进修改时间，避免依赖文件系统的时间精度或 sleep。
+    later = template.stat().st_mtime + 10
+    template.write_text("v2 {{ host }}", encoding="utf-8")
+    os.utime(template, (later, later))
+    assert render({"host": "gamma"}) == "v2 gamma"
 
 
 def test_write_reports_creates_both_formats(tmp_path: Path, bundle, cmap) -> None:  # noqa: ANN001
