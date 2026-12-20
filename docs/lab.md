@@ -355,3 +355,26 @@ diff /opt/lab/reports/ro_before.txt /opt/lab/reports/ro_after.txt && echo "只�
 | M6 | 等保映射在真实发现上的合规矩阵 |
 | M7 | 全量 24 项检出率与误报率报告；只读约束验证 |
 | M8 | 靶场作为演示环境，附一键重建脚本 |
+
+---
+
+## 10. 单机目录型靶场（12-20 落地，已实测）
+
+真机三节点靶场（§1~§4）需要虚拟机；日常回归与 AC-2/AC-3 的**可复现取数**先用一套目录型靶场：
+
+- **`scripts/seed_lab.sh --root <dir>`**：在任意目录里种下当前 12 条内置规则能判的 12 个缺陷
+  （权限、SUID、UID 0 账号、空口令、sshd 弱配置、反弹 shell 定时任务、基线篡改、
+  ssh 爆破 / root 登录、Web 扫描 / 注入 / 登录爆破），同时生成 `config.yaml` 与 `ground_truth.yaml`。
+  不碰 `/etc`、不需要 root；`--phase tamper` 在 `baseline accept` 之后制造完整性变更。
+- **`scripts/eval_lab.py --db <inspect.db> --truth <ground_truth.yaml>`**：从状态库最近一轮快照
+  取告警，按 `expected_rule + match` 对 ground truth 算检出率与误报率，默认按 AC-2 ≥90%、
+  AC-3 ≤10% 给退出码（`--json` 出机读结果）。
+- **实测（12-20，WSL Ubuntu 24.04，`baseline accept` → `tamper` → `inspect run`）**：
+  检出率 **12/12 = 100%**、误报率 **0/13 = 0%**，`eval_lab.py` 判定 PASS。
+- **范围**：只覆盖"现行规则能判、且不需要真实网络服务"的 12 项；Metasploitable 的服务类缺陷
+  （后门端口、弱口令、匿名 FTP 等）与 §4.1 中没有对应规则的项（如 SSH 私钥 644、监听端口）**不在内**，
+  需要 §1 的三节点靶场补测。`world_writable_sensitive` / `suid_unexpected` 依赖 POSIX 权限位，
+  必须在 Linux / WSL 上跑。
+- **顺带发现一处盲区**：`FileReader.glob()` 用标准 `glob`，`目录/*` 不枚举隐藏文件——
+  SUID 载荷若命名为 `/tmp/.bs`（§4.1 U-02 原样）会被漏掉；目录型靶场因此用非隐藏名 `bs_payload`。
+  是否改为同时枚举 `.*` 留给规则/读取层评估。

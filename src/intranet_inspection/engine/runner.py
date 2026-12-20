@@ -34,6 +34,7 @@ import secrets
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from itertools import islice
 from typing import Any, Callable, Sequence
 
 from ..config.loader import LoadedConfig
@@ -482,9 +483,26 @@ class InspectionEngine:
                 host_default=source.host or "localhost",
             )
             try:
-                events_by_source[source.name] = list(
-                    preprocessor.iter_events(self.reader, source)
-                )
+                limit = self.app.targets.max_events
+                stream = preprocessor.iter_events(self.reader, source)
+                truncated = False
+                if limit > 0:
+                    # 多取一条只为判断"是否还有更多"，截断前内存严格 O(limit)
+                    events = list(islice(stream, limit + 1))
+                    if len(events) > limit:
+                        events = events[:limit]
+                        truncated = True
+                else:
+                    events = list(stream)
+                close = getattr(stream, "close", None)
+                if close is not None:
+                    close()
+                events_by_source[source.name] = events
+                if truncated:
+                    self.warnings.append(
+                        f"日志源 {source.name} 的事件数超过 targets.max_events={limit}，"
+                        f"已截断为前 {limit} 条：依赖它的规则结论只覆盖前 {limit} 条日志"
+                    )
             except Exception as exc:  # noqa: BLE001 - 单源读失败不该中断整轮
                 mark_unreadable(coverage, f"解析失败：{type(exc).__name__}: {exc}")
                 events_by_source[source.name] = []

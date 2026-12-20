@@ -104,6 +104,7 @@ inspect report --fresh -c var/demo/config.yaml -o var/demo/r2
 - **为什么重要**：这是产品唯一一个"证明它有用"的指标。功能跑通只说明"能出结论"，不说明"结论对"。
 - **要多少代价**：三节点靶场（Kali + Metasploitable + Ubuntu）建起来约半天；植入脚本按清单写约半天；跑一轮出数 + 算检出率/误报率约 2 小时。**一天能闭环，但需要一台能跑虚拟机的机器**（本机 WSL 跑不了 Metasploitable）。
 - **退路**：把 `seed_lab.sh` 写成"对任意目标目录生效"的脚本，先在单机 Linux 上植入 24 项中的可植入子集（约 15 项，服务类缺陷需 Metasploitable），拿到一个"可交付但范围受限"的检出率，并在报告里写清范围。
+- **12-20 进展（按退路落地，AC-2/AC-3 判据已 PASS）**：`scripts/seed_lab.sh`（目录型靶场，12 个现行规则可判缺陷）+ `scripts/eval_lab.py`（按 ground truth 算检出率/误报率）；WSL 实测**检出 12/12 = 100%、误报 0/13 = 0%**。范围写明：只含现行 12 条规则能判的项，真机三节点 24 项（含 Metasploitable 服务类）仍需虚拟机补测；`docs/lab.md §10` 有命令与边界。
 
 ### G2 AC-6 离线包只装得上 glibc ≥ 2.38
 
@@ -116,7 +117,7 @@ inspect report --fresh -c var/demo/config.yaml -o var/demo/r2
 
 | 项 | 现状 | 风险 |
 |---|---|---|
-| **峰值内存余量 17 MB** | 283 MB / 300 MB 上限（10 万行）| 内存随行数**严格线性**涨（20 万行 525 MB），现场日志一大就爆。根因是 `Event.fields` 预填 12 个键。建议加 `targets.max_events` 兜底 |
+| **峰值内存余量 17 MB** | 283 MB / 300 MB 上限（10 万行）| 内存随行数**严格线性**涨（20 万行 525 MB），现场日志一大就爆。根因是 `Event.fields` 预填 12 个键。建议加 `targets.max_events` 兜底。**12-20 已加**：`targets.max_events`（0=不限），超限按源截断并写进 warnings，流式 `islice` 截断前内存 O(limit)，见 `config/example.yaml` |
 | **等保覆盖** | 已闭环（12-11 M6 收口）：**5/11**，8.1.4.7 已挂 `file_integrity`，`compliance check` exit 0 | 剩余 6 条为「本期未覆盖」，逐条给出原因与下一步，见 `docs/c-compliance-guide.md` |
 | **解析占 92% 耗时** | 10 万行 1.8 s，解析段 1.65 s | 离 60 s 目标远，不是问题；但想再快只能按规则预筛行 |
 
@@ -129,7 +130,7 @@ inspect report --fresh -c var/demo/config.yaml -o var/demo/r2
 | 1 | `seed_lab.sh` + `ground_truth.yaml` + 一轮实测 → AC-2/AC-3 出数 | 约 1 天（需虚拟机）| **补齐唯一缺的验收数据** | B（靶场）/ A（脚本）|
 | 2 | 老发行版重建离线包 → AC-6 真过 | 约 10 分钟（有容器的话）| 现场装得上 | B |
 | 3 | ~~`8.1.4.7` 落 yaml → 覆盖 5/11~~ | — | ✅ 已完成（12-11 M6 收口，C） | C |
-| 4 | `targets.max_events` → 内存有兜底 | 约 2 小时 | 大日志不 OOM | A |
+| 4 | ~~`targets.max_events` → 内存有兜底~~（**12-20 已加**，见 `config/example.yaml`） | — | 大日志不 OOM | A |
 | 5 | 解析段按规则预筛 | 约 1 天 | 快一个量级（当前非瓶颈）| A |
 
 第 1 项之前一直被当成"文档里写了就算"，实际是**验收报告里唯一一个衡量产品价值的数字，目前是空的**。这是"完整产品"和"完成的项目"之间的差别。

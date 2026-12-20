@@ -190,6 +190,9 @@ class TargetsConfig(_Section):
     #: 完全同形。演示靶场、测试环境这类"基线不在默认位置"的场景必须能指定。
     baseline_file: str = ""
     whitelist: list[str] = Field(default_factory=list)
+    #: 单轮每个日志源最多保留的事件数（0 = 不限）。日志被投毒/暴涨时给内存兜底：
+    #: 超限只取前 N 条并把截断写进本轮 warnings —— 结论只覆盖部分日志，**不会冒充完整一轮**。
+    max_events: int = Field(default=0, ge=0)
 
     @field_validator("baseline_file")
     @classmethod
