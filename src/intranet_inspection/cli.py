@@ -721,11 +721,14 @@ def state_reset(
 def web(
     config: Optional[str] = typer.Option(None, "--config", "-c", help="巡检配置文件"),
     port: int = typer.Option(8000, "--port", min=1, max=65535, help="本机端口"),
+    review: bool = typer.Option(False, "--review", help="允许写入独立的本机处置台账"),
+    weights: Optional[str] = typer.Option(None, "--weights", help="评分权重 JSON 文件"),
 ) -> None:
-    """打开本机只读看板，查看已保存的巡检快照。"""
+    """打开本机看板，默认只读。"""
     try:
         import uvicorn
         from .web import create_app
+        from .web.review import Weights
     except ImportError as exc:
         console.print(f"请安装 Web 依赖：python -m pip install '.[web]'（{exc}）", markup=False)
         raise typer.Exit(1) from None
@@ -733,7 +736,23 @@ def web(
     if error or loaded is None:
         console.print(error or "配置校验失败", markup=False)
         raise typer.Exit(1)
-    uvicorn.run(create_app(loaded), host="127.0.0.1", port=port, proxy_headers=False)
+    try:
+        if weights:
+            with open(weights, encoding="utf-8-sig") as stream:
+                policy = Weights.model_validate_json(stream.read())
+        else:
+            policy = Weights()
+    except (ValueError, OSError):
+        console.print("无法读取评分权重，请检查 JSON 文件及权重范围。")
+        raise typer.Exit(1) from None
+    uvicorn.run(create_app(loaded, review=review, weights=policy), host="127.0.0.1", port=port, proxy_headers=False)
+
+
+@app.command("evaluate")
+def evaluate_command() -> None:
+    """运行合成样本离线验证，输出 JSON。"""
+    from .evaluation import evaluate
+    typer.echo(json.dumps(evaluate(), ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

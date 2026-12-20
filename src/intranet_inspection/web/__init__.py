@@ -1,4 +1,4 @@
-"""只读 Web 看板。仅在使用 inspect web 时导入可选依赖。"""
+"""巡检快照只读，处置记录按需写入独立台账。"""
 from __future__ import annotations
 
 import json
@@ -18,6 +18,8 @@ from ..config.loader import LoadedConfig
 from ..engine.errors import EngineError
 from ..engine.snapshot import payload_to_result
 from ..report import build_context, render_json
+from ..evaluation import evaluate
+from .review import Change, Weights, journal, record, score
 
 STATIC = Path(__file__).with_name("static")
 ORDER = " ORDER BY created_at DESC, rowid DESC"
@@ -55,10 +57,12 @@ def _report(loaded: LoadedConfig, payload: dict):
     return bundle, context
 
 
-def create_app(loaded: LoadedConfig) -> FastAPI:
+def create_app(loaded: LoadedConfig, *, review: bool = False, weights: Weights | None = None) -> FastAPI:
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
     path = Path(loaded.app.cache.db_path)
+    ledger = path.with_name(path.name + ".review.db")
+    policy = weights or Weights()
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
@@ -76,6 +80,39 @@ def create_app(loaded: LoadedConfig) -> FastAPI:
     @app.get("/")
     def index():
         return FileResponse(STATIC / "index.html")
+
+    @app.get("/api/evaluation")
+    def evaluation():
+        return evaluate()
+
+    @app.get("/api/reviews")
+    def reviews():
+        try:
+            return {"enabled": review, "entries": journal(ledger)}
+        except sqlite3.Error:
+            raise HTTPException(503, "处置台账暂不可读。") from None
+
+    @app.post("/api/reviews")
+    def update(change: Change, request: Request):
+        if not review:
+            raise HTTPException(403, "当前为只读模式。")
+        if (request.headers.get("origin") != str(request.base_url).rstrip("/")
+                or request.headers.get("x-inspect-review") != "1"):
+            raise HTTPException(403, "仅接受当前页面的处置请求。")
+        try:
+            runs = _read(path, None)
+            if not runs or runs[0]["run_id"] != change.run_id:
+                raise HTTPException(409, "只能使用最新快照，请刷新。")
+            payload = _read(path, change.run_id)
+            if payload is None:
+                raise HTTPException(404, "快照已不存在。")
+            _, view = _report(loaded, payload)
+            record(ledger, change, payload, view)
+        except sqlite3.Error:
+            raise HTTPException(503, "无法保存，请检查台账目录及写入权限。") from None
+        except (EngineError, ValueError, TypeError, KeyError, AttributeError, OSError):
+            raise HTTPException(422, "快照无法用于复核。") from None
+        return reviews()
 
     @app.get("/api/runs")
     def runs():
@@ -113,9 +150,11 @@ def create_app(loaded: LoadedConfig) -> FastAPI:
             if output == "json":
                 return Response(render_json(bundle, context), media_type="application/json",
                                 headers={"Content-Disposition": 'attachment; filename="inspection.json"'})
-            return {k: context[k] for k in (
+            result = {k: context[k] for k in (
                 "meta", "coverage", "rules", "sections", "suppressed", "matrix", "undetermined", "extra"
             )}
+            result["score"] = score(context, policy)
+            return result
         except sqlite3.Error:
             raise HTTPException(503, "状态库暂不可读，请稍后重试。") from None
         except (EngineError, ValueError, TypeError, KeyError, AttributeError, OSError):

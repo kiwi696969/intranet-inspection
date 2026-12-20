@@ -26,6 +26,10 @@ import {
   CircleCheck,
   ChevronLeft,
 } from 'lucide-vue-next'
+import Review from './Review.vue'
+import Evaluation from './Evaluation.vue'
+import { BookOpenCheck, Gauge, FlaskConical } from 'lucide-vue-next'
+import type { Journal } from './data'
 import Charts from './Charts.vue'
 import {
   shortTitle,
@@ -47,7 +51,13 @@ const nav = [
   ['数据源', Database],
   ['合规矩阵', ClipboardCheck],
   ['未判定项', CircleAlert],
+  ['处置台账', BookOpenCheck],
+  ['评分明细', Gauge],
+  ['样本验证', FlaskConical],
 ] as const
+const focusId = ref('')
+const ledger = ref<Journal>({ enabled: false, entries: [] })
+const ledgerError = ref('')
 const page = ref(0),
   runs = ref<Run[]>([]),
   data = ref<Report>(),
@@ -64,6 +74,10 @@ const level = ref(''),
   part = ref(1)
 const active = computed(() => data.value?.sections.flatMap((s) => s.alerts) ?? [])
 const items = computed(() => [...active.value, ...(data.value?.suppressed ?? [])])
+const byKey = computed(() => new Map(items.value.map((a) => [a.severity + ':' + a.fingerprint, a])))
+function contributions(level: string, ids: string[]) {
+  return ids.map((id) => byKey.value.get(level + ':' + id)).filter((a): a is Alert => !!a)
+}
 const high = computed(() => items.value.filter((a) => a.severity === 'high').length)
 const matched = computed(() =>
   items.value.filter(
@@ -85,11 +99,17 @@ const visible = computed(() =>
 const url = (id: string) => '/api/report?run_id=' + encodeURIComponent(id)
 watch([level, status, rule, search], () => (part.value = 1))
 function go(n: number) {
+  focusId.value = ''
   page.value = n
   open.value = false
   level.value = status.value = rule.value = search.value = ''
   part.value = 1
   window.scrollTo(0, 0)
+}
+function seeReview(fp: string) {
+  detail.value?.close()
+  go(7)
+  focusId.value = fp
 }
 function filter(kind: string, value: string) {
   go(1)
@@ -105,6 +125,13 @@ async function load(id?: string) {
     if (!id) runs.value = await read<Run[]>('/api/runs')
     const key = id || runs.value[0]?.run_id
     data.value = key ? await read<Report>(url(key)) : undefined
+    ledgerError.value = ''
+    try {
+      ledger.value = await read<Journal>('/api/reviews')
+    } catch {
+      ledgerError.value = '台账读取失败，请检查本地文件后刷新。'
+      ledger.value = { enabled: false, entries: [] }
+    }
     go(page.value === 2 && id ? 0 : page.value)
   } catch (e) {
     data.value = undefined
@@ -160,7 +187,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', shortcut))
       </div>
       <nav>
         <template v-for="([title, icon], i) in nav" :key="title">
-          <div v-if="i === 0 || i === 3" class="group">{{ i === 0 ? '工作台' : '检查与合规' }}</div>
+          <div v-if="i === 0 || i === 3 || i === 7" class="group">
+            {{ i === 0 ? '工作台' : i === 7 ? '复核与验证' : '检查与合规' }}
+          </div>
           <button
             :class="{ chosen: page === i }"
             @click="go(i)"
@@ -173,7 +202,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', shortcut))
         </template>
       </nav>
       <div class="sideBottom">
-        <LockKeyhole /> 本机只读模式 <span v-if="data">v{{ data.meta.tool_version }}</span>
+        <LockKeyhole /> {{ ledger.enabled ? '本机处置模式' : '本机只读模式' }}
+        <span v-if="data">v{{ data.meta.tool_version }}</span>
       </div>
     </aside>
     <main>
@@ -206,12 +236,15 @@ onBeforeUnmount(() => window.removeEventListener('keydown', shortcut))
         <div class="toolbar">
           <div>
             <h1><em>&gt;_</em> {{ nav[page][0] }}</h1>
-            <div class="sub" v-if="data">
+            <div class="sub" v-if="data && page !== 9">
               <Server :size="15" />{{ data.meta.host }} <span>·</span> 快照回放 <span>·</span>
               {{ data.meta.platform }}
             </div>
           </div>
-          <div class="actions" v-if="runs.length">
+          <a v-if="page === 9" href="/api/evaluation" class="primary" download="evaluation.json"
+            ><Download :size="17" />导出验证结果</a
+          >
+          <div class="actions" v-else-if="runs.length">
             <label class="picker"
               ><CalendarDays :size="16" />
               <select
@@ -235,7 +268,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', shortcut))
             >
           </div>
         </div>
-        <section v-if="!data" class="empty">
+        <Evaluation v-if="page === 9" />
+        <section v-else-if="!data" class="empty">
           <FileSearch :size="40" />
           <h2>{{ error || (busy ? '正在读取巡检快照' : '暂无巡检快照') }}</h2>
           <p v-if="!busy && !error">请使用同一配置完成一次 inspect run，再刷新列表。</p>
@@ -249,8 +283,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', shortcut))
             <div class="runline">
               <code>RUN / {{ data.meta.run_id }}</code
               ><span>{{ data.meta.conclusion_complete ? '结论完整' : '结论不完整 · 需复核' }}</span
-              ><b></b><code>READ ONLY</code>
+              ><b></b><code>{{ ledger.enabled ? 'REVIEW' : 'READ ONLY' }}</code>
             </div>
+            <button class="scorebar" @click="go(8)">
+              <code>RISK / 01</code><span>巡检评分</span
+              ><strong>{{ data.score.value ?? '—' }} <small>/ 100</small></strong>
+              <span class="meter"><i :style="{ width: (data.score.value ?? 0) + '%' }"></i></span>
+              <span>{{ data.score.provisional ? '暂评 · 结论不完整' : '查看扣分依据' }} ↗</span>
+            </button>
             <div class="metrics">
               <button @click="go(1)">
                 <span class="tile"><BellRing /></span>告警记录 <b>{{ items.length }}</b><small
@@ -454,6 +494,52 @@ onBeforeUnmount(() => window.removeEventListener('keydown', shortcut))
             </div>
             <p class="quiet" v-if="!data.undetermined.total"><CircleCheck /> 本轮没有未判定项</p>
           </section>
+          <Review
+            :initial="focusId"
+            v-if="page === 7"
+            :key="data.meta.run_id"
+            :items="items"
+            :ledger="ledger"
+            :error="ledgerError"
+            :run="data.meta.run_id"
+            :latest="runs[0]?.run_id === data.meta.run_id"
+            @updated="ledger = $event"
+            @detail="show"
+          />
+          <section class="list" v-if="page === 8">
+            <h2>
+              巡检评分 <small>按指纹去重 · {{ data.score.provisional ? '暂评' : '本轮评分' }}</small>
+            </h2>
+            <div class="scorebar">
+              <strong>{{ data.score.value ?? '—' }} / 100</strong
+              ><span class="meter"><i :style="{ width: (data.score.value ?? 0) + '%' }"></i></span
+              ><span>原始扣分 {{ data.score.deduction }}</span>
+            </div>
+            <p class="note">
+              从 100 分起扣，最低 0
+              分。已抑制记录也计入，同一指纹取最高扣分。未判定项单独扣分。人工处置不改变快照分数，分值仅供排查排序。
+            </p>
+            <p class="note" v-if="data.score.missing.length">
+              未完整执行或未判定：{{ data.score.missing.map(ruleName).join('、') }}
+            </p>
+            <p class="note" v-if="data.score.value === null">没有可确认执行的规则，本轮不出分。</p>
+            <details class="block" v-for="line in data.score.lines" :open="line.level === 'high'">
+              <summary>
+                {{ line.level === 'gap' ? '未判定' : levels[line.level][0] }}　{{ line.count }} ×
+                {{ line.weight }}<span>−{{ line.deduction }} 分</span>
+              </summary>
+              <button class="sample" v-if="line.level === 'gap'" @click="go(6)">查看未判定依据 ↗</button>
+              <template v-else
+                ><button
+                  class="sample"
+                  v-for="a in contributions(line.level, line.fingerprints)"
+                  @click="show(a)"
+                >
+                  <span>{{ shortTitle(a.title) }}</span><code>{{ a.fingerprint }} ↗</code>
+                </button></template
+              >
+            </details>
+          </section>
           <footer>{{ data.extra.snapshot_replay }}　·　{{ data.meta.run_id }}</footer>
         </template>
       </article>
@@ -468,6 +554,9 @@ onBeforeUnmount(() => window.removeEventListener('keydown', shortcut))
       {{ selected.suppressed_reason ? '冷静期已抑制' : '本轮告警' }} · {{ selected.last_seen }}
       <h3>{{ selected.title }}</h3>
       <p>{{ selected.detail }}</p>
+      <button class="link" v-if="page !== 7" @click="seeReview(selected.fingerprint)">
+        查看处置记录 ↗
+      </button>
       <h4>检查规则</h4>
       {{ selected.rule_id }} · {{ selected.host || data?.meta.host }}
       <h4>判定依据</h4>
@@ -492,8 +581,11 @@ onBeforeUnmount(() => window.removeEventListener('keydown', shortcut))
       <h2>
         使用说明 <button class="icon" aria-label="关闭说明" @click="help?.close()"><X /></button>
       </h2>
-      <h3>本机快照回放</h3>
-      <p>选择保存时间切换轮次。刷新会回到最新一轮，不会执行巡检、投递告警或重新判定冷静期。</p>
+      <h3>本机快照与处置</h3>
+      <p>
+        台账按指纹跨轮次保存。只有启用 --review
+        后才能登记，原始证据始终只读。选择保存时间切换轮次。刷新会回到最新一轮，不会执行巡检、投递告警或重新判定冷静期。
+      </p>
       <h3>如何读数</h3>
       <p>
         告警记录包含本轮告警和已抑制告警。抑制表示同一问题近期已被记录，不代表已修复。未判定项请单独复核。

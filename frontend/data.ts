@@ -19,6 +19,7 @@ export type Alert = {
   raw_lines_label: string
 }
 export type Report = {
+  score: Score
   meta: {
     host: string
     generated_at: string
@@ -100,3 +101,27 @@ export async function read<T>(url: string): Promise<T> {
 
 // 只压缩列表里的路径，原始证据仍在详情中。
 export const shortTitle = (title: string) => title.replace(/([A-Z]:[\\/]).*?([\\/]etc[\\/])/i, '…$2')
+export type Entry = {
+  fingerprint: string
+  title: string
+  rule_id: string
+  version: number
+  recorded: string
+  note: string
+  run_id: string
+  state: 'open' | 'working' | 'pending' | 'resolved' | 'false_positive'
+}
+export type Journal = { enabled: boolean; entries: Entry[] }
+export type Score = {
+  value: number | null
+  provisional: boolean
+  missing: string[]
+  deduction: number
+  lines: {
+    level: Level | 'gap'
+    weight: number
+    count: number
+    deduction: number
+    fingerprints: string[]
+  }[]
+}
