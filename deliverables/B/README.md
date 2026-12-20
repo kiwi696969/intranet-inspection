@@ -102,4 +102,8 @@ PR #2 合并后主干又有动作：A 的 `3dab6bc`（权限用例显式 chmod�
 | `docs/doc-sections.json` | 补 `c-delivery.md` §24 与 `c-changes-20261113.md` §16 的章节快照 |
 | `trust/delivery-manifest.json` | 同步 A 重签后的交付面台账 |
 
-同时把 README 的用例数 / 定义数 / 测试文件数 / 打包复检条目数刷新到 `f5d7c4d` 实测口径（**1344 / 1237 / 90 / 330**）。本次只动 `deliverables/B/` 目录，**未改主干 `docs/`、`tests/`、`scripts/` 任何文件**。
+同时把 README 的用例数 / 定义数 / 测试文件数 / 打包复检条目数刷新到 `f5d7c4d` 实测口径（**1344 / 1237 / 90 / 330**）。
+
+**第二个 commit（B 侧总表数字对齐）**：主干 `docs/b-final-delivery.md` 的过期数字一并刷新到同一口径 —— 1329→**1344**、1222→**1237**、88→**90** 测试文件、32→**35** 文档、238→**330** 打包复检、交付说明 4.46→**4.48**、已知局限 9→**10** 条；并用 `inspect trust accept --delivery` 重签 `var/trust/delivery-manifest.json`（52 个文件），`trust verify --delivery` 严格模式与 `--fail-on missing` 均为「一致」。本目录中 `docs/b-final-delivery.md` 与 `trust/delivery-manifest.json` 两个镜像已同步。
+
+因此本 PR 范围是 `deliverables/B/` + 主干这 2 个文件（`docs/b-final-delivery.md`、`var/trust/delivery-manifest.json`），**其余主干文件未动**。

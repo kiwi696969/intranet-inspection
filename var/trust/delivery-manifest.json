@@ -1,8 +1,8 @@
 {
   "version": 1,
   "algorithm": "sha256",
-  "created_at": "2026-12-20T05:16:31.347631+00:00",
-  "root": "C:/Users/huawei/WorkBuddy/2026-11-04-19-25-51/intranet-inspection",
+  "created_at": "2026-12-20T05:24:34.036626+00:00",
+  "root": "C:/Users/86133/WorkBuddy/2026-11-08-13-09-43/_gh_official",
   "entries": {
     "README.md": "35efb14f3a3d45cc0b0eac0f830b8f5ca3a91a4ccc5888d1e69353988e2ad9e7",
     "docs/a-delivery-m2.md": "249e1dfac2c5366ed1e70d3bd385281e707a3a95ef7e4be0855702f3a4587483",
@@ -21,7 +21,7 @@
     "docs/a-review-b-v1.4.md": "4d9a5675dc3f53f5fea34ffab1ed5dbe7b808a3a8d5b5a729762ecc31f34d9a8",
     "docs/alert-severity.md": "82bbd6d38ff20a6ea0da7f0c355336ed41afa0230ce2d71cf4107ad36b6cbd86",
     "docs/b-delivery.md": "3f243a95975379d7c9bf851acd28fa271783b9e4dfab0be3ec67faf995f15dd3",
-    "docs/b-final-delivery.md": "1659d132442d1363e2950858424d4d7b138b2798fc3c1ce34a195dd29243db97",
+    "docs/b-final-delivery.md": "3307d5758b9ee0af33f42dc0a14e6a5eed64b8cbb5f9584542c0469be3074daf",
     "docs/c-changes-20261112.md": "1d80423ab8c9d4f6b4cfceab2ae7b98ae2b45aa1d93dd95e1d4cf4b82f35bbf3",
     "docs/c-changes-20261113.md": "b0660d1e776e7fe3d40532f0817088e0f3f7ab8d625d8512074f30613e822d2d",
     "docs/c-compliance-guide.md": "9996cfb86e290403b14c99d8bc08a20cfec4b8a02c2492efd87143f5f09c9bce",
@@ -31,7 +31,7 @@
     "docs/c-test-report.md": "2e1725b406d3eaf02b7a9979cd968d70af1957a55626637775da3cb1865bb24a",
     "docs/checker-integration.md": "ccc3c0213f0f5a491bc16ba04f266f0d27e84d3ecbbbb355fabf6bd03e4c21ae",
     "docs/contract.md": "177d869ac5f880aa4e94c650f6288d84a291500bac048c9f2a039b79e025b9c8",
-    "docs/doc-sections.json": "c524e9f2eee13d40866db635524a4918482823c3f6c04e75aca01319dc32d7f6",
+    "docs/doc-sections.json": "58d952a4088918bc067b9dbc4b64c16905fc5b6bfa4264398b9ab6870e4d3274",
     "docs/event-fields.md": "feaaf5a4ac0d752bc884673f06316bac12dd35e7221c74a8cce2f337d2b71460",
     "docs/examples/m3_resume_demo.py": "8fcf5916a43f1c43cd7458e79586bae2ca07976b5b2f654c9bd2e82c7c286047",
     "docs/lab.md": "3b158308d39bfe252aa6d6f20a0522d85ed1206b9e8506803534d3d2153afa47",
@@ -55,6 +55,6 @@
     "scripts/make_huge_log.py": "e96620f6049cb70e0585a6e826b5cef6f3a7511bf513fd38da8292e9639b86a4",
     "scripts/make_rotation_fixtures.py": "2c0376c932f16a2ec66522862f55756c798c4d63165e368277427c278ddbd3b9",
     "scripts/package.py": "aba6e65f458c6e551ad69439236b5c8d18ebc33c12a4bf586f733f74f684d38a",
-    "scripts/soak.py": "dcde4dbbe8b0096c66ef42d8e7abb1f6bd71ad57bb183ed91f5b3f5d4bc24e06"
+    "scripts/soak.py": "e01bec231de8959c83dfb9d007cdf780b9e47218af4bb73da78a32a6fe5d49d2"
   }
 }
