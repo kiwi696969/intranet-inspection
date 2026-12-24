@@ -1,0 +1,192 @@
+{
+  "version": "synthetic-v1",
+  "groups": [
+    {
+      "name": "服务延迟日志",
+      "cases": [
+        {
+          "label": "正常心跳",
+          "expected": false,
+          "actual": false,
+          "result": "TN"
+        },
+        {
+          "label": "孤立延迟",
+          "expected": false,
+          "actual": false,
+          "result": "TN"
+        },
+        {
+          "label": "短时抖动已恢复",
+          "expected": false,
+          "actual": false,
+          "result": "TN"
+        },
+        {
+          "label": "分散的延迟记录",
+          "expected": false,
+          "actual": false,
+          "result": "TN"
+        },
+        {
+          "label": "计划维护期间的延迟",
+          "expected": false,
+          "actual": true,
+          "result": "FP"
+        },
+        {
+          "label": "跨分钟正常波动",
+          "expected": false,
+          "actual": false,
+          "result": "TN"
+        },
+        {
+          "label": "工单确认持续延迟",
+          "expected": true,
+          "actual": true,
+          "result": "TP"
+        },
+        {
+          "label": "工单确认批处理积压",
+          "expected": true,
+          "actual": true,
+          "result": "TP"
+        },
+        {
+          "label": "一分钟边界内持续延迟",
+          "expected": true,
+          "actual": true,
+          "result": "TP"
+        },
+        {
+          "label": "乱序到达的延迟事件",
+          "expected": true,
+          "actual": true,
+          "result": "TP"
+        },
+        {
+          "label": "两次严重延迟已影响服务",
+          "expected": true,
+          "actual": false,
+          "result": "FN"
+        },
+        {
+          "label": "连续五次延迟",
+          "expected": true,
+          "actual": true,
+          "result": "TP"
+        }
+      ],
+      "metrics": {
+        "TP": 5,
+        "FP": 1,
+        "TN": 5,
+        "FN": 1,
+        "accuracy": 0.833333,
+        "precision": 0.833333,
+        "recall": 0.833333,
+        "fpr": 0.166667,
+        "f1": 0.833333
+      }
+    },
+    {
+      "name": "文件内容变更",
+      "cases": [
+        {
+          "label": "配置新增",
+          "expected": true,
+          "actual": true,
+          "result": "TP"
+        },
+        {
+          "label": "配置删除",
+          "expected": true,
+          "actual": true,
+          "result": "TP"
+        },
+        {
+          "label": "同长度内容变化",
+          "expected": true,
+          "actual": true,
+          "result": "TP"
+        },
+        {
+          "label": "追加记录",
+          "expected": true,
+          "actual": true,
+          "result": "TP"
+        },
+        {
+          "label": "清空内容",
+          "expected": true,
+          "actual": true,
+          "result": "TP"
+        },
+        {
+          "label": "空文件写入",
+          "expected": true,
+          "actual": true,
+          "result": "TP"
+        },
+        {
+          "label": "空文件保留",
+          "expected": false,
+          "actual": false,
+          "result": "TN"
+        },
+        {
+          "label": "同内容重写",
+          "expected": false,
+          "actual": false,
+          "result": "TN"
+        },
+        {
+          "label": "换行保持",
+          "expected": false,
+          "actual": false,
+          "result": "TN"
+        },
+        {
+          "label": "二进制内容保持",
+          "expected": false,
+          "actual": false,
+          "result": "TN"
+        },
+        {
+          "label": "多行配置保持",
+          "expected": false,
+          "actual": false,
+          "result": "TN"
+        },
+        {
+          "label": "空格保持",
+          "expected": false,
+          "actual": false,
+          "result": "TN"
+        }
+      ],
+      "metrics": {
+        "TP": 6,
+        "FP": 0,
+        "TN": 6,
+        "FN": 0,
+        "accuracy": 1.0,
+        "precision": 1.0,
+        "recall": 1.0,
+        "fpr": 0.0,
+        "f1": 1.0
+      }
+    }
+  ],
+  "metrics": {
+    "TP": 11,
+    "FP": 1,
+    "TN": 11,
+    "FN": 1,
+    "accuracy": 0.916667,
+    "precision": 0.916667,
+    "recall": 0.916667,
+    "fpr": 0.083333,
+    "f1": 0.916667
+  }
+}

@@ -12,6 +12,7 @@ CLI 是组员唯一会直接接触的入口，所以这里的每一条输出都�
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Optional
 
 import typer
@@ -715,6 +716,53 @@ def state_reset(
         f"{before['runs']} 轮记录",
         style="green",
     )
+
+
+@app.command()
+def web(
+    config: Optional[str] = typer.Option(None, "--config", "-c", help="巡检配置文件"),
+    port: int = typer.Option(8000, "--port", min=1, max=65535, help="本机端口"),
+    review: bool = typer.Option(False, "--review", help="允许写入独立的本机处置台账"),
+    weights: Optional[str] = typer.Option(None, "--weights", help="评分权重 JSON 文件"),
+) -> None:
+    """打开本机看板，默认只读。"""
+    try:
+        import uvicorn
+        from .web import create_app
+        from .web.review import Weights
+    except ImportError as exc:
+        console.print(f"请安装 Web 依赖：python -m pip install '.[web]'（{exc}）", markup=False)
+        raise typer.Exit(1) from None
+    loaded, error = check_config(config)
+    if error or loaded is None:
+        console.print(error or "配置校验失败", markup=False)
+        raise typer.Exit(1)
+    try:
+        if weights:
+            with open(weights, encoding="utf-8-sig") as stream:
+                policy = Weights.model_validate_json(stream.read())
+        else:
+            policy = Weights()
+    except (ValueError, OSError):
+        console.print("无法读取评分权重，请检查 JSON 文件及权重范围。")
+        raise typer.Exit(1) from None
+    uvicorn.run(create_app(loaded, review=review, weights=policy), host="127.0.0.1", port=port, proxy_headers=False)
+
+
+@app.command("evaluate")
+def evaluate_command(
+    dataset: Optional[Path] = typer.Option(
+        None, "--dataset", help="外部标注样本 JSON（如授权的盲测集）；不传则运行内置合成样本"
+    ),
+) -> None:
+    """运行离线样本验证，输出 JSON（含每例结果、分组指标与 95% 区间）。"""
+    from .evaluation import evaluate
+    try:
+        result = evaluate(dataset)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"无法读取标注样本：{exc}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

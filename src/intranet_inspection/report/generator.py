@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -56,9 +57,11 @@ COVERAGE_STATUS_NOTE: dict[str, str] = {
 }
 
 
-def _env(autoescape: bool) -> Environment:
+@lru_cache(maxsize=2)
+def _env(template_dir: Path, autoescape: bool) -> Environment:
+    # 两种格式各复用一个环境。每次仍调用 get_template 检查模板更新，渲染数据只传给 render。
     return Environment(
-        loader=FileSystemLoader(str(TEMPLATE_DIR)),
+        loader=FileSystemLoader(str(template_dir)),
         autoescape=select_autoescape(["html"]) if autoescape else False,
         undefined=StrictUndefined,
         trim_blocks=True,
@@ -410,11 +413,11 @@ def build_context(
 
 
 def render_markdown(context: Mapping[str, Any]) -> str:
-    return _env(False).get_template("report.md.j2").render(**context)
+    return _env(TEMPLATE_DIR, False).get_template("report.md.j2").render(**context)
 
 
 def render_html(context: Mapping[str, Any]) -> str:
-    return _env(True).get_template("report.html.j2").render(**context)
+    return _env(TEMPLATE_DIR, True).get_template("report.html.j2").render(**context)
 
 
 #: 本工具产出的报告文件名形如 ``report-20261113-182705.md``。
