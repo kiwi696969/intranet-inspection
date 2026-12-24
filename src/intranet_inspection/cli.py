@@ -12,6 +12,7 @@ CLI 是组员唯一会直接接触的入口，所以这里的每一条输出都�
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Optional
 
 import typer
@@ -749,10 +750,19 @@ def web(
 
 
 @app.command("evaluate")
-def evaluate_command() -> None:
-    """运行合成样本离线验证，输出 JSON。"""
+def evaluate_command(
+    dataset: Optional[Path] = typer.Option(
+        None, "--dataset", help="外部标注样本 JSON（如授权的盲测集）；不传则运行内置合成样本"
+    ),
+) -> None:
+    """运行离线样本验证，输出 JSON（含每例结果、分组指标与 95% 区间）。"""
     from .evaluation import evaluate
-    typer.echo(json.dumps(evaluate(), ensure_ascii=False, indent=2))
+    try:
+        result = evaluate(dataset)
+    except (OSError, ValueError) as exc:
+        typer.echo(f"无法读取标注样本：{exc}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(json.dumps(result, ensure_ascii=False, indent=2))
 
 
 if __name__ == "__main__":

@@ -3,10 +3,10 @@
 | 项 | 值 |
 |---|---|
 | 成员 | 圈圈🦔（B 侧：数据采集 / 预处理 / 哈希校验 / 快照回放 / 增量语义 / 交付文档与验收支撑） |
-| 基准主干 | `f5d7c4d`（PR #2 已合入 `deliverables/B/`；A 侧 README 用例数 1329→1344） |
-| 全量用例 | **1344 passed / 1237 定义**（90 个测试文件） |
-| 覆盖率 | **B 模块 94%**（12-17 读数：3148 行，漏 182）；全仓 94%（7593 句，未覆盖 448，12-20 C 侧复测） |
-| 交付包 | **v24 238 条目 / 无编译产物**（`packages/intranet-inspection-integrated-v24.zip`）；主干当前打包复检 330 条目 |
+| 基准主干 | `main`（2026-12-24 复核：含 `feat/alert-review-m10`、`perf/report-template-reuse` 与评测 v2） |
+| 全量用例 | **1368 passed / 1255 定义**（92 个测试文件） |
+| 覆盖率 | **B 模块 94%**（12-17 读数：3148 行，漏 182）；全仓 94%（7997 句，未覆盖 476，12-24 复核） |
+| 交付包 | **v24 238 条目 / 无编译产物**（`packages/intranet-inspection-integrated-v24.zip`）；主干当前打包复检 368 条目 |
 | 文档闸 | `doc_sections` 章节快照一致；`trust verify --delivery --fail-on missing` 无缺失 |
 | 验收 | `acceptance --quick` 6/6 PASS；完整 `acceptance` 七项全 PASS（C 12-20 在 Kali 2023 实测 7/7） |
 | 上传时间 | 2026-12-20 |
@@ -61,14 +61,14 @@
 ## 证据命令（在开发机、装好依赖后）
 
 ```bash
-python -m pytest -q                                   # 1344 passed / 1237 定义
+python -m pytest -q                                   # 1368 passed / 1255 定义
 python scripts/acceptance.py --quick                  # 6/6 PASS（跳过 pytest）
 python scripts/acceptance.py                         # 七项验收，含两轮差异
 python scripts/doc_sections.py                       # 章节快照一致（没有章节被删）
 python -m intranet_inspection.cli trust verify --delivery --fail-on missing
 python -m intranet_inspection.cli trust verify       # 代码面与台账一致
-python tools/check_tests_unique.py                   # 90 文件 / 1237 定义，无同名覆盖
-python scripts/package.py -o dist/v24.zip            # v24 包 238 条目；主干打包复检 330 条目，编译产物 0 个
+python tools/check_tests_unique.py                   # 92 文件 / 1255 定义，无同名覆盖
+python scripts/package.py -o dist/v24.zip            # v24 包 238 条目；主干打包复检 368 条目，编译产物 0 个
 python -m intranet_inspection.cli diff --from A --to B --json   # FR-8.3 两轮差异
 python -m intranet_inspection.cli baseline export/import         # FR-3.4 导出导入
 python -m intranet_inspection.cli trust accept|verify|show       # FR-3.5 工具自身完整性

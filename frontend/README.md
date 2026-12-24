@@ -43,3 +43,22 @@ inspect web -c var/demo/config.yaml
 评分使用当前权重，100 分起算，最低为 0。高、中、低、信息和未判定的默认扣分分别为 5、3、1、0、2。可通过 --weights 指定本地 JSON，如 {"high":6,"medium":3,"low":1,"info":0,"gap":2}。权重为 0 至 100 的整数，高、中、未判定不得低于 1。按指纹取最高扣分，未判定项另计，未完整检查时显示暂评。人工标记不会掩盖原始风险，分数不代表合规等级。
 
 运行 inspect evaluate 或打开样本验证，按两组合成样本执行本机规则。服务延迟使用通用日志匹配器，1 分钟内至少 3 条 DELAY 判为命中，期望值取自模拟工单。文件检查仅操作自动清理的临时目录，以内容变化为准。所有指标基于样本级二分类，分母为零时返回 null。样本的标签与测试输入见 src/intranet_inspection/evaluation.py。结果不能推广到真实环境或全部规则。
+
+输出还附带 95% Wilson 区间（`ci95`）、显著误判清单（`errors`）与规则覆盖口径（`coverage`）：当前内置组只直接执行通用日志匹配器与 `file_integrity`，12 条内置规则中其余 11 条尚未纳入盲测。
+
+### 外部标注样本（盲测集）
+
+获得授权的真实标注样本可通过 `inspect evaluate --dataset blind.json` 载入，无需改代码；格式为 JSON：
+
+```json
+{"name": "授权盲测集-2026Q4", "groups": [
+  {"name": "服务延迟", "kind": "log_pattern", "cases": [
+    {"id": "L1", "label": "持续延迟", "seconds": [0, 10, 20], "expected": true}
+  ]},
+  {"name": "文件变更", "kind": "file_integrity", "cases": [
+    {"label": "内容修改", "before": "a", "after": "b", "expected": true}
+  ]}
+]}
+```
+
+`expected` 是独立标注（是否应告警），不取自规则输出；`seconds` 为延迟记录出现的秒数（空数组表示只有正常心跳），`before`/`after` 为 UTF-8 文本，`null` 表示该侧文件不存在。只支持上述两种 `kind`，格式错误或文件不存在时退出码为 1。请把调参用样本与最终盲测集分开保存；该命令同样不读取宿主机的受检文件。

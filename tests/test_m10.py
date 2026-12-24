@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 from intranet_inspection.cli import app
 from intranet_inspection.cli_report import run_report
 from intranet_inspection.config.loader import load_config
-from intranet_inspection.evaluation import evaluate, metrics
+from intranet_inspection.evaluation import evaluate, metrics, wilson
 from intranet_inspection.web import create_app
 from intranet_inspection.web.review import Weights, score
 from tests.test_report_replay import make_config
@@ -156,3 +156,64 @@ def test_evaluation_without_database(tmp_path):
     with TestClient(create_app(loaded), base_url=HOST) as client:
         assert client.get("/api/evaluation").json() == evaluate()
         assert not (tmp_path / "inspect.db").exists()
+
+
+def test_evaluate_coverage_and_intervals():
+    data = evaluate()
+    assert data["version"] == "synthetic-v2"
+    assert data["source"] == "synthetic"
+    assert data["coverage"]["builtin_total"] == 12
+    assert data["coverage"]["builtin_covered"] == ["file_integrity"]
+    assert len(data["coverage"]["builtin_uncovered"]) == 11
+    assert data["ci95"]["recall"][0] <= data["metrics"]["recall"] <= data["ci95"]["recall"][1]
+    assert {(e["group"], e["label"], e["result"]) for e in data["errors"]} == {
+        ("服务延迟日志", "计划维护期间的延迟", "FP"),
+        ("服务延迟日志", "两次严重延迟已影响服务", "FN"),
+    }
+    assert wilson(0, 0) is None
+    assert wilson(12, 12)[1] == 1.0
+    assert wilson(0, 12)[0] == 0.0
+
+
+def test_evaluate_external_dataset(tmp_path):
+    dataset = {
+        "name": "授权盲测样例",
+        "groups": [
+            {"name": "服务延迟盲测", "kind": "log_pattern", "cases": [
+                {"id": "L1", "label": "持续延迟", "seconds": [0, 10, 20], "expected": True},
+                {"id": "L2", "label": "孤立延迟", "seconds": [0], "expected": False},
+                {"id": "L3", "label": "漏报样例", "seconds": [0, 15], "expected": True},
+            ]},
+            {"name": "文件变更盲测", "kind": "file_integrity", "cases": [
+                {"label": "内容修改", "before": "a", "after": "b", "expected": True},
+                {"label": "保持", "before": "a", "after": "a", "expected": False},
+            ]},
+        ],
+    }
+    path = tmp_path / "blind.json"
+    path.write_text(json.dumps(dataset, ensure_ascii=False), encoding="utf-8")
+    data = evaluate(path)
+    assert data["version"] == "external-v1" and data["source"] == "external"
+    assert data["dataset"] == "授权盲测样例"
+    assert [data["metrics"][k] for k in ("TP", "FP", "TN", "FN")] == [2, 0, 2, 1]
+    assert data["groups"][0]["metrics"]["recall"] == pytest.approx(1 / 2)
+    assert data["groups"][1]["metrics"]["precision"] == 1
+    assert data["errors"] == [{"group": "服务延迟盲测", "id": "L3", "label": "漏报样例",
+                               "expected": True, "actual": False, "result": "FN"}]
+    assert "未纳入盲测" in data["coverage"]["note"]
+    result = CliRunner().invoke(app, ["evaluate", "--dataset", str(path)])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == data
+
+
+def test_evaluate_external_dataset_rejects_bad_file(tmp_path):
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"groups":[{"name":"坏样本","kind":"log_pattern","cases":[{"expected":true}]}]}',
+                   encoding="utf-8")
+    result = CliRunner().invoke(app, ["evaluate", "--dataset", str(bad)])
+    assert result.exit_code == 1
+    assert "无法读取标注样本" in result.output
+    unknown = tmp_path / "unknown.json"
+    unknown.write_text('{"groups":[{"name":"未知类型","kind":"dns","cases":[]}]}', encoding="utf-8")
+    assert CliRunner().invoke(app, ["evaluate", "--dataset", str(unknown)]).exit_code == 1
+    assert CliRunner().invoke(app, ["evaluate", "--dataset", str(tmp_path / "missing.json")]).exit_code == 1
