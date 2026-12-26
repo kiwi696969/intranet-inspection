@@ -3,7 +3,7 @@
 > 用法：这份是 **B（数据采集与完整性）** 的收尾清单。左边是项目拆解的八个模块，右边是
 > 22 条需求的逐条落点。每条都给「实现 → 用例 → 证据命令」，任何一个数字都能在本机跑出来。
 >
-> 最后更新：2026-12-24（含 `feat/alert-review-m10` 与评测 v2）· 全量 **1368 passed / 1255 定义**（92 个测试文件）· 七项验收全 PASS
+> 最后更新：2026-12-24（含 `feat/alert-review-m10`、评测 v2 与 P2 趋势摘要）· 全量 **1372 passed / 1259 定义**（92 个测试文件）· 七项验收全 PASS
 
 ---
 
@@ -71,7 +71,7 @@
 ## 三、一键验证链（8 条命令，全部可复现）
 
 ```bash
-python -m pytest -q                        # 1368 passed / 1255 定义
+python -m pytest -q                        # 1372 passed / 1259 定义
 python scripts/acceptance.py               # 七项全 PASS（含 pytest，约 2 分钟）
 python scripts/acceptance.py --quick       # 跳过 pytest，其余 6 项（约 30 秒）
 inspect selfcheck                          # 装对了没有：6/6 PASS
@@ -84,7 +84,7 @@ python tools/verify_rules.py               # 12 条规则装配与等保映射�
 实测输出（2026-12-20，主干 `f5d7c4d`）：
 
 ```
-用例全绿      PASS   1368 passed
+用例全绿      PASS   1372 passed
 12 条规则装配  PASS   12 条规则产出结论
 等保映射自检    PASS   规则 12 / 映射 12 / 条款 11
 端到端巡检     PASS   告警 14 条（high 10 / medium 3 / low 1 / info 0），未判定 2 项

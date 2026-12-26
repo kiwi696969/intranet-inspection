@@ -51,6 +51,12 @@ from .state import finding_from_dict, finding_to_dict
 #: 不认识的宁可拒绝，也不要"尽量猜着读"：读错的快照会写出一份像模像样但错误的报告。
 SNAPSHOT_SCHEMA = 1
 
+#: 趋势计数摘要（``run_summary``）的规则版本。受影响的口径包括：
+#: 告警去重/抑制、未判定判定（``undetermined_reason``）、数据源缺失合成与
+#: ``escalate_unreadable`` 合并。**口径一变就 +1** —— 趋势接口只采用版本一致的
+#: 摘要，旧摘要自动回退逐轮完整回放（不会把旧口径的数字当新口径用）。
+SUMMARY_VERSION = 1
+
 
 def _iso(moment: datetime) -> str:
     return moment.astimezone(timezone.utc).isoformat()
@@ -229,8 +235,38 @@ def payload_to_result(payload: Mapping[str, Any]) -> Any:
     return result
 
 
+def summarize_payload(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """从快照预计算趋势所需的计数摘要（写入 ``run_summary``）。
+
+    口径与报告层回放（``web._report`` → ``bundle_from_result``）保持一致：
+    - ``total``：计入告警数（不含未判定项），含数据源缺失合成与 unreadable 聚合后的条目；
+    - ``suppressed``：被引擎冷静期抑制的条数（同样不含未判定项）。
+    算法只读快照本身，不读当前配置、不写状态库；容易过期或依赖配置的字段（等级、
+    合规矩阵）不放进摘要。
+    """
+    # 局部导入：alert 层依赖 models，engine 平时不反向依赖 alert；只给摘要用这两个函数，
+    # 且 summarize_payload 由 save_snapshot 在运行期调用，避免模块加载期成环。
+    from ..alert.pipeline import (
+        RULE_ID_DATA_SOURCE_MISSING,
+        coverage_findings,
+        escalate_unreadable,
+    )
+    from ..models import undetermined_reason
+
+    result = payload_to_result(payload)
+    items = list(result.findings)
+    if not any(f.rule_id == RULE_ID_DATA_SOURCE_MISSING for f in items):
+        items.extend(coverage_findings(result.coverage))
+    items = escalate_unreadable(items, result.coverage)
+    total = sum(1 for f in items if undetermined_reason(f) is None)
+    suppressed = sum(1 for f in result.suppressed if undetermined_reason(f) is None)
+    return {"counts_version": SUMMARY_VERSION, "total": total, "suppressed": suppressed}
+
+
 __all__ = [
     "SNAPSHOT_SCHEMA",
+    "SUMMARY_VERSION",
     "payload_to_result",
     "result_to_payload",
+    "summarize_payload",
 ]

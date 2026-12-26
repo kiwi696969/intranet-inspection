@@ -16,7 +16,7 @@ from ..cli_report import _prepare_bundle
 from ..compliance import build_matrix
 from ..config.loader import LoadedConfig
 from ..engine.errors import EngineError
-from ..engine.snapshot import payload_to_result
+from ..engine.snapshot import SUMMARY_VERSION, payload_to_result
 from ..report import build_context, render_json
 from ..evaluation import evaluate
 from .review import Change, Weights, journal, record, score
@@ -38,6 +38,36 @@ def _read(path: Path, run_id: str | None):
             return [dict(row) for row in rows]
         row = db.execute("SELECT payload_json FROM run_snapshot WHERE run_id = ?", (run_id,)).fetchone()
         return json.loads(row[0]) if row else None
+
+
+def _trend_rows(path: Path, limit: int = 10):
+    """趋势查询索引：带保存时预计算的计数摘要。
+
+    老库没有 ``run_summary`` 表、或摘要缺失/版本不一致/长度对不上时，相关行不带摘要字段，
+    由调用方回退逐轮完整回放；只在只读连接里查询，不建表、不写回。
+    """
+    if not path.exists():
+        return []
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        try:
+            rows = db.execute(
+                "SELECT s.run_id, s.created_at, s.config_digest,"
+                " LENGTH(CAST(s.payload_json AS BLOB)) AS bytes,"
+                " m.counts_version AS summary_version, m.total AS summary_total,"
+                " m.suppressed AS summary_suppressed, m.payload_bytes AS summary_bytes"
+                " FROM run_snapshot s LEFT JOIN run_summary m ON m.run_id = s.run_id"
+                " ORDER BY s.created_at DESC, s.rowid DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        except sqlite3.OperationalError as exc:
+            if "run_summary" not in str(exc):
+                raise
+            rows = db.execute(
+                "SELECT run_id, created_at, config_digest FROM run_snapshot" + ORDER + " LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
 
 def _report(loaded: LoadedConfig, payload: dict):
@@ -123,10 +153,24 @@ def create_app(loaded: LoadedConfig, *, review: bool = False, weights: Weights |
 
     @app.get("/api/trend")
     def trend():
-        # 只在打开趋势时按轮处理。run.findings 包含部分未判定项，不能拿来充当告警数。
+        # 优先读保存时预计算的摘要（仅当口径版本一致且快照长度未变）；
+        # 缺摘要/旧版本/疑似被改坏时回退逐轮完整回放，坏快照仍以断点呈现。
         try:
-            rows = _read(path, None)[:10]
+            rows = _trend_rows(path, 10)
             for row in rows:
+                size = row.pop("bytes", None)
+                version = row.pop("summary_version", None)
+                total = row.pop("summary_total", None)
+                suppressed = row.pop("summary_suppressed", None)
+                saved_bytes = row.pop("summary_bytes", None)
+                if (
+                    version == SUMMARY_VERSION
+                    and total is not None
+                    and suppressed is not None
+                    and saved_bytes == size
+                ):
+                    row.update(total=int(total), suppressed=int(suppressed))
+                    continue
                 row.update(total=None, suppressed=None)
                 try:
                     payload = _read(path, row["run_id"])

@@ -39,7 +39,7 @@ from typing import Any
 from ..models import FINGERPRINT_ALGO_VERSION, Evidence, Finding, Severity
 from .errors import EngineError
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 #: 冷静期判定结果。写进告警记录，事后能解释"为什么这条没发"
 EMIT_NEW = "new"
@@ -100,6 +100,19 @@ CREATE TABLE IF NOT EXISTS run_snapshot (
 );
 
 CREATE INDEX IF NOT EXISTS idx_run_snapshot_created ON run_snapshot(created_at);
+
+-- 趋势查询用的计数摘要（保存快照时预计算；口径版本见 engine.snapshot.SUMMARY_VERSION）。
+-- 只存与配置无关的两个整数；等级/合规矩阵等会随配置变化的字段不缓存。
+-- payload_bytes 用于识别保存后被改坏/替换的快照：长度不符就回退完整回放。
+-- 老库没有本表时，趋势接口整体回退逐轮回放，不要求先升级库。
+CREATE TABLE IF NOT EXISTS run_summary (
+    run_id         TEXT PRIMARY KEY,
+    counts_version INTEGER NOT NULL,
+    total          INTEGER NOT NULL,
+    suppressed     INTEGER NOT NULL,
+    payload_bytes  INTEGER NOT NULL,
+    created_at     TEXT NOT NULL
+);
 
 -- FR-9.3 断点续检：一次大范围哈希校验 = 一个 session，逐个文件记录进度。
 -- 会话键只覆盖 roots / 算法 / 目标主机：这三者决定"算的是哪些文件、用什么算"。
@@ -517,12 +530,36 @@ class StateStore:
         """
         stamp = _iso((created_at or _utcnow()).astimezone(timezone.utc))
         text = json.dumps(payload, ensure_ascii=False, default=str)
+        # 保存时顺手算摘要。算不出来不能拖垮快照本身（坏数据不该写进库，但
+        # 快照写入失败意味着这一轮没法回放）；摘要缺失时趋势会自动回退完整回放。
+        try:
+            from .snapshot import summarize_payload
+
+            summary = summarize_payload(payload)
+        except Exception:  # noqa: BLE001 - 摘要只是派生缓存
+            summary = None
         with self._tx() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO run_snapshot"
                 "(run_id, created_at, config_digest, payload_json) VALUES(?,?,?,?)",
                 (run_id, stamp, config_digest, text),
             )
+            if summary is None:
+                conn.execute("DELETE FROM run_summary WHERE run_id = ?", (run_id,))
+            else:
+                conn.execute(
+                    "INSERT OR REPLACE INTO run_summary"
+                    "(run_id, counts_version, total, suppressed, payload_bytes, created_at)"
+                    " VALUES(?,?,?,?,?,?)",
+                    (
+                        run_id,
+                        int(summary["counts_version"]),
+                        int(summary["total"]),
+                        int(summary["suppressed"]),
+                        len(text.encode("utf-8")),
+                        stamp,
+                    ),
+                )
         if keep > 0:
             self.prune_snapshots(keep)
 
@@ -595,6 +632,10 @@ class StateStore:
                 " SELECT rowid FROM run_snapshot"
                 " ORDER BY created_at DESC, rowid DESC LIMIT ?)",
                 (int(keep),),
+            )
+            conn.execute(
+                "DELETE FROM run_summary WHERE run_id NOT IN"
+                " (SELECT run_id FROM run_snapshot)"
             )
             return cur.rowcount
 
@@ -785,6 +826,7 @@ class StateStore:
             conn.execute("DELETE FROM source_state")
             conn.execute("DELETE FROM run")
             conn.execute("DELETE FROM run_snapshot")
+            conn.execute("DELETE FROM run_summary")
             # 断点也属"记忆"：不清的话，reset 之后下一轮会接着旧进度续算，
             # 运维会以为"重置了却没重算"
             conn.execute("DELETE FROM hash_progress")

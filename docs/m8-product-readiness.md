@@ -1,6 +1,6 @@
 # 产品就绪度：M8 收口之后，"完整"到底完整在哪
 
-> 主干 `main`（含 `feat/alert-review-m10`、`perf/report-template-reuse`；12-24 评测 v2 复核）· 契约 v1.7 · 1368 用例通过 · 覆盖率 94%
+> 主干 `main`（含 `feat/alert-review-m10`、`perf/report-template-reuse`；12-24 评测 v2 + P2 趋势摘要复核）· 契约 v1.7 · 1372 用例通过 · 覆盖率 94%
 > 本文只回答一件事：**这东西现在算不算一个完整的产品。**
 > 结论先放前面，证据在后面，缺口单列，不做修辞。
 
@@ -117,7 +117,7 @@ inspect report --fresh -c var/demo/config.yaml -o var/demo/r2
 
 | 项 | 现状 | 风险 |
 |---|---|---|
-| **峰值内存余量 17 MB** | 283 MB / 300 MB 上限（10 万行）| 内存随行数**严格线性**涨（20 万行 525 MB），现场日志一大就爆。根因是 `Event.fields` 预填 12 个键。建议加 `targets.max_events` 兜底。**12-20 已加**：`targets.max_events`（0=不限），超限按源截断并写进 warnings，流式 `islice` 截断前内存 O(limit)，见 `config/example.yaml` |
+| **峰值内存余量 17 MB** | 283 MB / 300 MB 上限（10 万行）| 内存随行数**严格线性**涨（20 万行 525 MB），现场日志一大就爆。根因是 `Event.fields` 预填 12 个键。建议加 `targets.max_events` 兜底。**12-20 已加**：`targets.max_events`（默认 100000，写 0 才显式不限），超限按源截断并写进 warnings，流式 `islice` 截断前内存 O(limit)，见 `config/example.yaml` |
 | **等保覆盖** | 已闭环（12-11 M6 收口）：**5/11**，8.1.4.7 已挂 `file_integrity`，`compliance check` exit 0 | 剩余 6 条为「本期未覆盖」，逐条给出原因与下一步，见 `docs/c-compliance-guide.md` |
 | **解析占 92% 耗时** | 10 万行 1.8 s，解析段 1.65 s | 离 60 s 目标远，不是问题；但想再快只能按规则预筛行 |
 
