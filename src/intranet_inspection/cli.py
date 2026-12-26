@@ -723,10 +723,17 @@ def web(
     config: Optional[str] = typer.Option(None, "--config", "-c", help="巡检配置文件"),
     port: int = typer.Option(8000, "--port", min=1, max=65535, help="本机端口"),
     review: bool = typer.Option(False, "--review", help="允许写入独立的本机处置台账"),
+    review_token: Optional[str] = typer.Option(
+        None, "--review-token", envvar="INSPECT_REVIEW_TOKEN",
+        help="允许写处置台账的访问令牌（也可用环境变量 INSPECT_REVIEW_TOKEN）；不设时仅保留本机同源保护",
+    ),
     weights: Optional[str] = typer.Option(None, "--weights", help="评分权重 JSON 文件"),
 ) -> None:
     """打开本机看板，默认只读。"""
     try:
+        import getpass
+        import os
+
         import uvicorn
         from .web import create_app
         from .web.review import Weights
@@ -746,7 +753,14 @@ def web(
     except (ValueError, OSError):
         console.print("无法读取评分权重，请检查 JSON 文件及权重范围。")
         raise typer.Exit(1) from None
-    uvicorn.run(create_app(loaded, review=review, weights=policy), host="127.0.0.1", port=port, proxy_headers=False)
+    try:
+        operator = getpass.getuser()
+    except Exception:  # noqa: BLE001 - 只是缺省署名，取不到就用环境变量/未署名
+        operator = os.environ.get("USERNAME") or os.environ.get("USER") or ""
+    uvicorn.run(
+        create_app(loaded, review=review, weights=policy, operator=operator, review_token=review_token),
+        host="127.0.0.1", port=port, proxy_headers=False,
+    )
 
 
 @app.command("evaluate")

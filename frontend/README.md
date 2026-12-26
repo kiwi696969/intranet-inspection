@@ -47,6 +47,14 @@ inspect web -c var/demo/config.yaml
 
 输出还附带 95% Wilson 区间（`ci95`）、显著误判清单（`errors`）与规则覆盖口径（`coverage`）：当前内置组只直接执行通用日志匹配器与 `file_integrity`，12 条内置规则中其余 11 条尚未纳入盲测。
 
+### 处置台账的安全与审计
+
+- **访问令牌**：`inspect web -c var/demo/config.yaml --review --review-token <令牌>`（或环境变量 `INSPECT_REVIEW_TOKEN`）开启后，写处置必须带 `X-Inspect-Review-Token` 请求头；浏览器用 `http://127.0.0.1:8000/?token=<令牌>` 打开一次，服务端换发 HttpOnly、SameSite=Strict 的同站 Cookie，页面内写入自动携带。未配置令牌时沿用同源校验，仅适合可信单用户。
+- **操作者**：每条记录写 `operator`，取请求体 `operator` 字段，缺省用启动看板的系统登录用户，都没有则记「未署名」。`POST /api/reviews` 请求体可附带 `"operator": "姓名"`（≤64 字符）。
+- **审计哈希链**：每条记录带 `prev_hash` / `entry_hash`（SHA-256 链，覆盖指纹、状态、备注、时间、run_id、规则、摘要/算法版本与操作者）。`GET /api/reviews` 返回 `chain: {ok, entries, broken_at, reason}`；`verify_chain()` 能定位被改动的第一条版本号。升级前的旧台账在首次写入时自动补列，旧条目不参与链校验。哈希链用于发现篡改，不阻止有写权限者整链重算。
+- **并发**：写事务 `BEGIN IMMEDIATE` + `busy_timeout=5000`/连接超时 10s，避免并发写入互相覆盖；锁冲突返回 503。
+- **脱敏导出**：`GET /api/report?run_id=<id>&output=json&redact=1` 返回脱敏 JSON：`raw_lines` 原文替换为「已脱敏」占位（保留条数），IPv4/邮箱/`C:\Users\…` 与 `/home/…` 用户名替换为 `<ip>`/`<email>`/`<user>`，并在 `extra.redacted=true` 标记。默认导出与页面显示不变；脱敏不保证覆盖所有自定义敏感格式，转交前仍需人工检查。
+
 ### 外部标注样本（盲测集）
 
 获得授权的真实标注样本可通过 `inspect evaluate --dataset blind.json` 载入，无需改代码；格式为 JSON：

@@ -1,6 +1,7 @@
 """巡检快照只读，处置记录按需写入独立台账。"""
 from __future__ import annotations
 
+import hmac
 import json
 import sqlite3
 from contextlib import closing
@@ -19,7 +20,7 @@ from ..engine.errors import EngineError
 from ..engine.snapshot import SUMMARY_VERSION, payload_to_result
 from ..report import build_context, render_json
 from ..evaluation import evaluate
-from .review import Change, Weights, journal, record, score
+from .review import Change, Weights, journal, record, score, verify_chain
 
 STATIC = Path(__file__).with_name("static")
 ORDER = " ORDER BY created_at DESC, rowid DESC"
@@ -87,12 +88,16 @@ def _report(loaded: LoadedConfig, payload: dict):
     return bundle, context
 
 
-def create_app(loaded: LoadedConfig, *, review: bool = False, weights: Weights | None = None) -> FastAPI:
+def create_app(loaded: LoadedConfig, *, review: bool = False, weights: Weights | None = None,
+               operator: str = "", review_token: str | None = None) -> FastAPI:
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
     path = Path(loaded.app.cache.db_path)
     ledger = path.with_name(path.name + ".review.db")
     policy = weights or Weights()
+    operator_name = operator or ""
+    token_value = review_token or ""
+    token_cookie = "inspect_review_token"
 
     @app.middleware("http")
     async def local_only(request: Request, call_next):
@@ -108,8 +113,13 @@ def create_app(loaded: LoadedConfig, *, review: bool = False, weights: Weights |
         return response
 
     @app.get("/")
-    def index():
-        return FileResponse(STATIC / "index.html")
+    def index(token: str | None = None):
+        response = FileResponse(STATIC / "index.html")
+        # 浏览器地址栏带上 ?token=… 换一个 HttpOnly 同站 Cookie，之后页面里的
+        # POST /api/reviews 会自动携带；令牌不出现在接口 URL 里。
+        if token_value and token and hmac.compare_digest(token, token_value):
+            response.set_cookie(token_cookie, token, httponly=True, samesite="strict", path="/")
+        return response
 
     @app.get("/api/evaluation")
     def evaluation():
@@ -118,7 +128,7 @@ def create_app(loaded: LoadedConfig, *, review: bool = False, weights: Weights |
     @app.get("/api/reviews")
     def reviews():
         try:
-            return {"enabled": review, "entries": journal(ledger)}
+            return {"enabled": review, "entries": journal(ledger), "chain": verify_chain(ledger)}
         except sqlite3.Error:
             raise HTTPException(503, "处置台账暂不可读。") from None
 
@@ -126,6 +136,11 @@ def create_app(loaded: LoadedConfig, *, review: bool = False, weights: Weights |
     def update(change: Change, request: Request):
         if not review:
             raise HTTPException(403, "当前为只读模式。")
+        if token_value:
+            supplied = (request.headers.get("x-inspect-review-token")
+                        or request.cookies.get(token_cookie) or "")
+            if not hmac.compare_digest(supplied, token_value):
+                raise HTTPException(403, "处置访问令牌缺失或错误。")
         if (request.headers.get("origin") != str(request.base_url).rstrip("/")
                 or request.headers.get("x-inspect-review") != "1"):
             raise HTTPException(403, "仅接受当前页面的处置请求。")
@@ -137,7 +152,7 @@ def create_app(loaded: LoadedConfig, *, review: bool = False, weights: Weights |
             if payload is None:
                 raise HTTPException(404, "快照已不存在。")
             _, view = _report(loaded, payload)
-            record(ledger, change, payload, view)
+            record(ledger, change, payload, view, operator=operator_name)
         except sqlite3.Error:
             raise HTTPException(503, "无法保存，请检查台账目录及写入权限。") from None
         except (EngineError, ValueError, TypeError, KeyError, AttributeError, OSError):
@@ -185,14 +200,14 @@ def create_app(loaded: LoadedConfig, *, review: bool = False, weights: Weights |
             raise HTTPException(503, "无法读取趋势，请稍后重试。") from None
 
     @app.get("/api/report")
-    def report(run_id: str, output: Literal["view", "json"] = "view"):
+    def report(run_id: str, output: Literal["view", "json"] = "view", redact: bool = False):
         try:
             payload = _read(path, run_id)
             if payload is None:
                 raise HTTPException(404, "快照已不存在，请刷新列表。")
             bundle, context = _report(loaded, payload)
             if output == "json":
-                return Response(render_json(bundle, context), media_type="application/json",
+                return Response(render_json(bundle, context, redact=redact), media_type="application/json",
                                 headers={"Content-Disposition": 'attachment; filename="inspection.json"'})
             result = {k: context[k] for k in (
                 "meta", "coverage", "rules", "sections", "suppressed", "matrix", "undetermined", "extra"
