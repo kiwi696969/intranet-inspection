@@ -291,3 +291,25 @@ def test_invalid_fail_on_is_rejected(tmp_path):
     assert result.exit_code == 2
     assert "drift / missing / none" in result.output
 
+
+
+def test_crlf_and_lf_hash_the_same(tmp_path):
+    """文本文件 CRLF ↔ LF 不算修改。
+
+    为什么：`.gitattributes` 锁了 eol=lf，但 Windows 上 `Path.write_text` 默认写 CRLF
+    （2026-12-26 的 `docs/doc-sections.json`、`scripts/soak.py` 就是这样）。
+    git 认为工作区干净，raw 字节哈希却变了；不归一的话，Windows 签的台账到 Linux CI
+    会被判 modified，CI 一旦按默认 drift 口径上闸就假红。
+    """
+    root = _site(tmp_path)
+    manifest = build_manifest(root)
+
+    # Windows 上 `write_text` 写出的是 CRLF；同一内容换成 LF 不算修改
+    rule = root / "rules" / "builtin.yaml"
+    rule.write_bytes(b"rules: []\n")
+    assert verify_manifest(manifest, root).clean is True
+
+    # 内容真的变了仍然要报（归一不能把修改也一起放过）
+    rule.write_bytes(b"rules:\n  - id: x\n")
+    diff = verify_manifest(manifest, root)
+    assert diff.modified == ["rules/builtin.yaml"]
