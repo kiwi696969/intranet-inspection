@@ -49,9 +49,12 @@ jobs:
         run: python scripts/doc_sections.py
 
       - name: Delivery trust verify (文件级静默回退)
-        # 只拦「台账里有、盘上没了」；正常改文档只报不拦。
+        # 2026-12-26 从 `--fail-on missing` 收紧为默认 drift 口径：
+        # P3 合入后曾出现 3 个文档哈希过期而 CI 仍绿（missing 放过 modified）。
+        # 改了 docs/scripts/README 就要重签并同步镜像：
+        #   inspect trust accept --delivery && cp var/trust/delivery-manifest.json deliverables/B/trust/
         # 台账 var/trust/delivery-manifest.json 随仓库提交（.gitignore 已开例外）。
-        run: python -m intranet_inspection.cli trust verify --delivery --fail-on missing
+        run: python -m intranet_inspection.cli trust verify --delivery
 
       - name: Test
         # 覆盖率门槛（M7 C 侧牵头项）：本地实测 94.0%，门槛压到 90 留 4 个点余量 ——

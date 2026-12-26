@@ -55,11 +55,18 @@ EXCLUDED_NAMES = frozenset({"tool-manifest.json", "delivery-manifest.json"})
 
 
 def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as fh:
-        for chunk in iter(lambda: fh.read(65536), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
+    """sha256；文本类文件先把 CRLF 归一成 LF，再算字节。
+
+    为什么归一：`.gitattributes` 锁了 `eol=lf`，但 Windows 上 `Path.write_text`
+    默认把 `\n` 写成 `\r\n`。git 认为内容没变（工作区干净），raw 字节哈希却变了 ——
+    台账在 Windows 签、在 Linux CI 验就会误报「修改」（2026-12-26 实测
+    `docs/doc-sections.json`、`scripts/soak.py` 正是 CRLF，blob 是 LF）。
+    只对进台账的文本后缀归一；二进制形态的对象（zip/db）不在此列。
+    """
+    raw = path.read_bytes()
+    if path.suffix.lower() in TRACKED_SUFFIXES:
+        raw = raw.replace(b"\r\n", b"\n")
+    return hashlib.sha256(raw).hexdigest()
 
 
 def _iter_files(root: Path, scopes: Iterable[str]) -> Iterable[tuple[str, Path]]:

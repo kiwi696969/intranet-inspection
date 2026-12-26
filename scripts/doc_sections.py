@@ -56,6 +56,8 @@ WATCHED = (
     "docs/log-sources.md",
     "docs/m8-offline-deploy.md",
     "docs/requirements.md",
+    # 12-26：给外组评审的互检指南（读代码顺序 / 快捷测试 / 已知局限清单）
+    "docs/review-guide.md",
 )
 
 #: 前缀排除：`a-*` 是 A 的个人交付/合并记录，由作者自己保证（A 的边界，不越权收进清单）。
@@ -151,7 +153,9 @@ def main(argv: list[str] | None = None) -> int:
         data = snapshot(ROOT)
         SNAPSHOT.parent.mkdir(parents=True, exist_ok=True)
         SNAPSHOT.write_text(
-            json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            json.dumps(data, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+            newline="\n",  # Windows 上 write_text 默认写 CRLF，会让台账哈希与 Linux 不一致
         )
         total = sum(len(items) for items in data.values())
         print(f"已写入 {SNAPSHOT.name}：{len(data)} 份文档 / {total} 个章节")

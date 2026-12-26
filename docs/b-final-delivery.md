@@ -3,7 +3,7 @@
 > 用法：这份是 **B（数据采集与完整性）** 的收尾清单。左边是项目拆解的八个模块，右边是
 > 22 条需求的逐条落点。每条都给「实现 → 用例 → 证据命令」，任何一个数字都能在本机跑出来。
 >
-> 最后更新：2026-12-24（含 `feat/alert-review-m10`、评测 v2、P2 趋势摘要与 P3 台账安全）· 全量 **1375 passed / 1262 定义**（92 个测试文件）· 七项验收全 PASS
+> 最后更新：2026-12-26（含 `feat/alert-review-m10`、评测 v2、P2 趋势摘要、P3 台账安全与互检 P0-P2：`cross_review.py` / `requirements.lock` / `review-guide.md` / `demo_site --tamper` 保留 state）· 全量 **1382 passed / 1269 定义**（93 个测试文件）· 七项验收全 PASS
 
 ---
 
@@ -71,26 +71,27 @@
 ## 三、一键验证链（8 条命令，全部可复现）
 
 ```bash
-python -m pytest -q                        # 1375 passed / 1262 定义
+python -m pytest -q                        # 1382 passed / 1269 定义
 python scripts/acceptance.py               # 七项全 PASS（含 pytest，约 2 分钟）
 python scripts/acceptance.py --quick       # 跳过 pytest，其余 6 项（约 30 秒）
 inspect selfcheck                          # 装对了没有：6/6 PASS
 inspect trust verify                       # 规则/配置没被改（代码面台账）
 inspect trust verify --delivery --fail-on missing   # 交付文档/脚本没被回退
 python scripts/doc_sections.py             # 文档章节只增不减
+python scripts/cross_review.py             # 互检一键：6 项检查 + 文档数字对账（详见 docs/review-guide.md）
 python tools/verify_rules.py               # 12 条规则装配与等保映射自洽
 ```
 
-实测输出（2026-12-20，主干 `f5d7c4d`）：
+实测输出（2026-12-26，主干 `e8e1386`）：
 
 ```
-用例全绿      PASS   1375 passed
+用例全绿      PASS   1382 passed
 12 条规则装配  PASS   12 条规则产出结论
 等保映射自检    PASS   规则 12 / 映射 12 / 条款 11
 端到端巡检     PASS   告警 14 条（high 10 / medium 3 / low 1 / info 0），未判定 2 项
 回放一致性     PASS   真机 16 条 / 回放 16 条，指纹一致
 两轮差异      PASS   新增 0 / 消失 0 / 等级变化 0 / 未判定 0 / 不变 16
-打包复检      PASS   368 条目、编译产物 0 个
+打包复检      PASS   372 条目、编译产物 0 个
 验收通过：7 项全部 PASS
 ```
 
@@ -157,7 +158,7 @@ python scripts/bench_stages.py --lines 100000
 
 | 交付物 | 位置 / file_id | 说明 |
 |---|---|---|
-| 集成包 | `integrated-v24.zip`（GitHub `deliverables/B/packages/`，238 条目 / md5 `c9ca1621…`）；云盘交付版 `integrated-v23.zip`（`akOJNWvvREzV`）| 源码 + 92 个测试文件 + `docs/` 文档与 `scripts/`、`tools/` 脚本 |
+| 集成包 | `integrated-v24.zip`（GitHub `deliverables/B/packages/`，238 条目 / md5 `c9ca1621…`）；云盘交付版 `integrated-v23.zip`（`akOJNWvvREzV`）| 源码 + 93 个测试文件 + `docs/` 文档与 `scripts/`、`tools/` 脚本 |
 | 交付说明 | `B-交付说明（集成v23）.md`（云盘 `aVgQebqggQNU`）；逐轮记录见 `docs/b-delivery.md` | 逐轮变更记录（4.1 ~ 4.48）|
 | 本总表 | `docs/b-final-delivery.md` | 需求 → 实现 → 用例 → 证据 |
 | 答辩稿 | `docs/m8-defense-script.md` | 八模块口述 + 12 条预设问答 |

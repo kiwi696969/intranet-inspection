@@ -3,10 +3,10 @@
 | 项 | 值 |
 |---|---|
 | 成员 | 圈圈🦔（B 侧：数据采集 / 预处理 / 哈希校验 / 快照回放 / 增量语义 / 交付文档与验收支撑） |
-| 基准主干 | `main`（2026-12-24 复核：含 `feat/alert-review-m10`、`perf/report-template-reuse`、评测 v2、P2 趋势摘要与 P3 台账安全） |
-| 全量用例 | **1375 passed / 1262 定义**（92 个测试文件） |
-| 覆盖率 | **B 模块 94%**（12-17 读数：3148 行，漏 182）；全仓 94%（8125 句，未覆盖 483，12-24 复核） |
-| 交付包 | **v24 238 条目 / 无编译产物**（`packages/intranet-inspection-integrated-v24.zip`）；主干当前打包复检 368 条目 |
+| 基准主干 | `main`（2026-12-26 复核：含 `feat/alert-review-m10`、`perf/report-template-reuse`、评测 v2、P2 趋势摘要、P3 台账安全与互检 P0-P2：`cross_review.py` / `requirements.lock` / `review-guide.md` / `demo_site --tamper` 保留 state） |
+| 全量用例 | **1382 passed / 1269 定义**（93 个测试文件） |
+| 覆盖率 | **B 模块 94%**（12-17 读数：3148 行，漏 182）；全仓 94%（8124 句，未覆盖 483，12-26 复核） |
+| 交付包 | **v24 238 条目 / 无编译产物**（`packages/intranet-inspection-integrated-v24.zip`）；主干当前打包复检 372 条目 |
 | 文档闸 | `doc_sections` 章节快照一致；`trust verify --delivery --fail-on missing` 无缺失 |
 | 验收 | `acceptance --quick` 6/6 PASS；完整 `acceptance` 七项全 PASS（C 12-20 在 Kali 2023 实测 7/7） |
 | 上传时间 | 2026-12-20 |
@@ -42,7 +42,7 @@
 | `m8-acceptance.md` | 七项验收、M1~M8 对照、5 分钟演示、已知局限表 |
 | `m8-defense-script.md` | 答辩口述稿（开场、八模块主线、数字清单、12 条预设问答） |
 | `m8-offline-deploy.md` | 离线包部署说明 |
-| `doc-sections.json` | 20 份文档 / 569 节章节快照（`scripts/doc_sections.py` 的数据面） |
+| `doc-sections.json` | 21 份文档 / 584 节章节快照（`scripts/doc_sections.py` 的数据面） |
 | `event-fields.md` / `log-sources.md` / `log-sources-survey.md` | B 与 A 的接口约定、字段与日志源口径 |
 | `proposals/contract-track-source.md` | `track_source` 进 `Reader` 协议的提案，状态已改为「已确认（B，2026-11-15）」 |
 
@@ -61,14 +61,14 @@
 ## 证据命令（在开发机、装好依赖后）
 
 ```bash
-python -m pytest -q                                   # 1375 passed / 1262 定义
+python -m pytest -q                                   # 1382 passed / 1269 定义
 python scripts/acceptance.py --quick                  # 6/6 PASS（跳过 pytest）
 python scripts/acceptance.py                         # 七项验收，含两轮差异
 python scripts/doc_sections.py                       # 章节快照一致（没有章节被删）
 python -m intranet_inspection.cli trust verify --delivery --fail-on missing
 python -m intranet_inspection.cli trust verify       # 代码面与台账一致
-python tools/check_tests_unique.py                   # 92 文件 / 1262 定义，无同名覆盖
-python scripts/package.py -o dist/v24.zip            # v24 包 238 条目；主干打包复检 368 条目，编译产物 0 个
+python tools/check_tests_unique.py                   # 93 文件 / 1269 定义，无同名覆盖
+python scripts/package.py -o dist/v24.zip            # v24 包 238 条目；主干打包复检 372 条目，编译产物 0 个
 python -m intranet_inspection.cli diff --from A --to B --json   # FR-8.3 两轮差异
 python -m intranet_inspection.cli baseline export/import         # FR-3.4 导出导入
 python -m intranet_inspection.cli trust accept|verify|show       # FR-3.5 工具自身完整性

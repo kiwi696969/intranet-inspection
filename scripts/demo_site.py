@@ -24,14 +24,18 @@ var/demo/
 ```
 
 `--tamper` 会在基线建好之后故意制造三处变更（改一个、加一个、删一个），
-用来验证 `file_integrity` 的三态输出。
+用来验证 `file_integrity` 的三态输出。它**只重造 target/logs/baseline，保留 `state/`**：
+两轮对比演示要先跑一轮、再 `--tamper`、再跑一轮，最后 `inspect diff` —— 若把
+`state/` 也删了，第二轮就是新库里的第 1 份快照，`diff` 会报「只有 1 份快照」。
 
 ## 用法
 
 ```bash
 python scripts/demo_site.py                 # 造站点 + 建基线
-python scripts/demo_site.py --tamper        # 再造出三处变更
-python -m intranet_inspection run -c var/demo/config.yaml --no-fail-on-high
+python -m intranet_inspection run -c var/demo/config.yaml --no-fail-on-high   # 第一轮
+python scripts/demo_site.py --tamper        # 造出三处变更（保留 state/，上一轮快照还在）
+python -m intranet_inspection run -c var/demo/config.yaml --no-fail-on-high   # 第二轮
+python -m intranet_inspection diff -c var/demo/config.yaml                    # 两轮差异
 ```
 """
 
@@ -176,7 +180,14 @@ report:
 
 def build(tamper: bool, snapshot: bool = False) -> None:
     if DEMO.exists():
-        shutil.rmtree(DEMO, ignore_errors=True)
+        if tamper:
+            # 第二轮：只重造被巡检站点与基线；state/（上一轮快照）、reports/、snapshot/ 留着。
+            for name in ("target", "logs", "baseline"):
+                stale = DEMO / name
+                if stale.exists():
+                    shutil.rmtree(stale, ignore_errors=True)
+        else:
+            shutil.rmtree(DEMO, ignore_errors=True)
     (TARGET / "ssh").mkdir(parents=True, exist_ok=True)
     (TARGET / "cron.d").mkdir(parents=True, exist_ok=True)
     LOGS.mkdir(parents=True, exist_ok=True)
