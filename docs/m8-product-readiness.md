@@ -1,6 +1,6 @@
 # 产品就绪度：M8 收口之后，"完整"到底完整在哪
 
-> 主干 `main`（含 `feat/alert-review-m10`、`perf/report-template-reuse`；12-24 评测 v2 + P2 趋势摘要复核）· 契约 v1.7 · 1372 用例通过 · 覆盖率 94%
+> 主干 `main`（含 `feat/alert-review-m10`、`perf/report-template-reuse`；12-24 评测 v2 + P2/P3 复核）· 契约 v1.7 · 1375 用例通过 · 覆盖率 94%
 > 本文只回答一件事：**这东西现在算不算一个完整的产品。**
 > 结论先放前面，证据在后面，缺口单列，不做修辞。
 

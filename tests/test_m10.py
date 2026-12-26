@@ -13,7 +13,7 @@ from intranet_inspection.cli_report import run_report
 from intranet_inspection.config.loader import load_config
 from intranet_inspection.evaluation import evaluate, metrics, wilson
 from intranet_inspection.web import create_app
-from intranet_inspection.web.review import Weights, score
+from intranet_inspection.web.review import Weights, score, verify_chain
 from tests.test_report_replay import make_config
 
 HOST = "http://127.0.0.1"
@@ -217,3 +217,63 @@ def test_evaluate_external_dataset_rejects_bad_file(tmp_path):
     unknown.write_text('{"groups":[{"name":"未知类型","kind":"dns","cases":[]}]}', encoding="utf-8")
     assert CliRunner().invoke(app, ["evaluate", "--dataset", str(unknown)]).exit_code == 1
     assert CliRunner().invoke(app, ["evaluate", "--dataset", str(tmp_path / "missing.json")]).exit_code == 1
+
+
+def test_review_token_operator_and_chain(case, tmp_path):
+    _, change, config, _ = case
+    with TestClient(create_app(load_config(config), review=True, review_token="tok-123",
+                               operator="alice"), base_url=HOST) as client:
+        missing = client.post("/api/reviews", headers=HEADERS, json=change)
+        assert missing.status_code == 403 and "令牌" in missing.json()["detail"]
+        wrong = client.post("/api/reviews", headers={**HEADERS, "X-Inspect-Review-Token": "bad"},
+                            json=change)
+        assert wrong.status_code == 403
+        assert client.get("/?token=wrong").cookies.get("inspect_review_token") is None
+        assert client.get("/?token=tok-123").status_code == 200
+        assert client.cookies.get("inspect_review_token") == "tok-123"
+        token_headers = {**HEADERS, "X-Inspect-Review-Token": "tok-123"}
+        # 页面带上正确 token 参数后可凭 HttpOnly Cookie 写入
+        first = client.post("/api/reviews", headers=HEADERS, json=change)
+        assert first.status_code == 200, first.text
+        data = first.json()
+        entry = data["entries"][0]
+        assert entry["operator"] == "alice"
+        assert len(entry["entry_hash"]) == 64 and entry["prev_hash"] == ""
+        assert data["chain"] == {"ok": True, "entries": 1, "broken_at": None, "reason": ""}
+
+        change["version"] = entry["version"]
+        change["state"] = "false_positive"
+        change["operator"] = "bob"
+        second = client.post("/api/reviews", headers=token_headers, json=change)
+        assert second.status_code == 200, second.text
+        data2 = second.json()
+        assert data2["entries"][0]["operator"] == "bob"
+        rows = sorted(data2["entries"], key=lambda e: e["version"])
+        assert rows[1]["prev_hash"] == rows[0]["entry_hash"]
+        assert data2["chain"]["ok"] is True and data2["chain"]["entries"] == 2
+
+    ledger = tmp_path / "inspect.db.review.db"
+    assert verify_chain(ledger)["ok"] is True
+    with sqlite3.connect(ledger) as db:
+        db.execute("UPDATE review SET note = 'tampered' WHERE version = ?", (rows[0]["version"],))
+    broken = verify_chain(ledger)
+    assert broken["ok"] is False and broken["broken_at"] == rows[0]["version"]
+    assert "哈希链" in broken["reason"]
+
+
+def test_review_legacy_ledger_gets_columns_and_chain(case, tmp_path):
+    """升级前没有 operator/哈希列的台账，写入时补列并只在有哈希的条目上校验链。"""
+    _, change, config, _ = case
+    ledger = tmp_path / "inspect.db.review.db"
+    with sqlite3.connect(ledger) as db:
+        db.execute("CREATE TABLE review (version INTEGER PRIMARY KEY, fingerprint TEXT NOT NULL,"
+                   " state TEXT NOT NULL, note TEXT NOT NULL, recorded TEXT NOT NULL,"
+                   " run_id TEXT NOT NULL, rule_id TEXT NOT NULL, title TEXT NOT NULL,"
+                   " digest TEXT NOT NULL, algo INTEGER NOT NULL)")
+    with TestClient(create_app(load_config(config), review=True, operator="alice"),
+                    base_url=HOST) as client:
+        result = client.post("/api/reviews", headers=HEADERS, json=change)
+        assert result.status_code == 200, result.text
+        data = result.json()
+        assert data["chain"]["ok"] is True and data["chain"]["entries"] == 1
+        assert data["entries"][0]["operator"] == "alice"

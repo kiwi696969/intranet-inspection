@@ -1,4 +1,6 @@
 """看板只读取保存的快照，状态库、冷静期和报告目录均保持不变。"""
+import json
+import re
 import sqlite3
 from pathlib import Path
 
@@ -169,6 +171,31 @@ def test_trend_falls_back_on_legacy_database_without_summary_table(dashboard, tm
     assert calls == [first.run_id]
     assert [(r["run_id"], r["total"], r["suppressed"]) for r in trend] == [
         (first.run_id, first.total, first.suppressed)
+    ]
+
+
+def test_report_json_optional_redaction(dashboard):
+    config, client = dashboard
+    run = run_report(config)
+    full = client.get("/api/report", params={"run_id": run.run_id, "output": "json"}).json()
+    redacted = client.get("/api/report", params={
+        "run_id": run.run_id, "output": "json", "redact": 1
+    }).json()
+    assert redacted["extra"].get("redacted") is True
+    assert "redacted" not in full["extra"]
+    full_lines = [line for a in full["report"]["alerts"] for line in a["evidence"]["raw_lines"]]
+    red_lines = [line for a in redacted["report"]["alerts"]
+                 for line in a["evidence"]["raw_lines"]]
+    assert full_lines and len(red_lines) == len(full_lines)
+    assert all("已脱敏" in line for line in red_lines)
+    full_text = json.dumps(full, ensure_ascii=False)
+    red_text = json.dumps(redacted, ensure_ascii=False)
+    assert re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", full_text)
+    assert not re.search(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", red_text)
+    for line in full_lines:
+        assert line not in red_text
+    assert [a["fingerprint"] for a in redacted["report"]["alerts"]] == [
+        a["fingerprint"] for a in full["report"]["alerts"]
     ]
 
 

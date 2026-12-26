@@ -471,7 +471,35 @@ def prune_reports(out_dir: str | Path, keep: int) -> list[Path]:
     return removed
 
 
-def render_json(bundle: AlertBundle, context: Mapping[str, Any]) -> str:
+_IPV4 = re.compile(r"(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)")
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+_WIN_USER = re.compile(r"([A-Za-z]:\\Users\\)[^\\\s\"']+")
+_UNIX_HOME = re.compile(r"(/home/)[^/\s\"']+")
+_REDACTED_RAW_LINE = "【已脱敏：原始行不随导出发送】"
+
+
+def _redact_text(value: str) -> str:
+    value = _IPV4.sub("<ip>", value)
+    value = _EMAIL.sub("<email>", value)
+    value = _WIN_USER.sub(r"\1<user>", value)
+    value = _UNIX_HOME.sub(r"\1<user>", value)
+    return value
+
+
+def _redact_value(value: Any, key: str | None = None) -> Any:
+    if isinstance(value, dict):
+        return {k: _redact_value(v, k) for k, v in value.items()}
+    if isinstance(value, list):
+        if key == "raw_lines":
+            # 保留条数（消费方可核对"显示 N 行"），不保留日志原文
+            return [_REDACTED_RAW_LINE for _ in value]
+        return [_redact_value(v) for v in value]
+    if isinstance(value, str):
+        return _redact_text(value)
+    return value
+
+
+def render_json(bundle: AlertBundle, context: Mapping[str, Any], *, redact: bool = False) -> str:
     """JSON 报告（FR-10.2 要求 HTML / JSON / Markdown 三种）。
 
     为什么不用模板：JSON 的消费方是脚本（SIEM 入库、跨轮次比对、等保归档），
@@ -507,6 +535,9 @@ def render_json(bundle: AlertBundle, context: Mapping[str, Any]) -> str:
         "compliance": context.get("matrix"),
         "report": bundle.to_dict(),
     }
+    if redact:
+        payload = _redact_value(payload)
+        payload.setdefault("extra", {})["redacted"] = True
     return json.dumps(payload, ensure_ascii=False, indent=2, default=str)
 
 
