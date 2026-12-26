@@ -75,15 +75,15 @@ def test_session_key_ignores_baseline_and_config():
 
 # ---------------------------------------------------------------- 状态库表
 def test_schema_version_covers_inode_and_snapshot(store):
-    """v3 给 hash_progress 加了 inode（FR-9.1）；v4 加了 run_snapshot（M5 报告回放）。
+    """v3 加 inode（FR-9.1）、v4 加 run_snapshot（M5）、v5 加 run_summary（趋势摘要）。
 
     版本号本身不是重点，「哪一版加了什么」才是 —— 版本号写错会让升级时的迁移
     被跳过，而迁移被跳过的表现是"某一列悄悄不存在"，查询退回旧口径且不报错。
     """
     from intranet_inspection.engine.state import SCHEMA_VERSION
 
-    assert SCHEMA_VERSION == 4
-    assert store.stats()["schema_version"] == 4
+    assert SCHEMA_VERSION == 5
+    assert store.stats()["schema_version"] == 5
 
 
 def test_progress_save_is_idempotent(store):

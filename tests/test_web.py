@@ -9,6 +9,7 @@ from typer.testing import CliRunner
 from intranet_inspection.cli import app
 from intranet_inspection.cli_report import run_report, report_from_snapshot
 from intranet_inspection.config.loader import load_config
+from intranet_inspection.engine.snapshot import SUMMARY_VERSION
 from intranet_inspection.web import create_app
 from tests.test_report_replay import make_config
 
@@ -92,6 +93,83 @@ def test_bad_snapshot_is_not_an_empty_success(dashboard, tmp_path):
     assert response.status_code == 422
     assert str(tmp_path) not in response.text
     assert client.get("/api/trend").json()[0]["total"] is None
+
+
+def test_trend_uses_versioned_summary_without_replay(dashboard, tmp_path, monkeypatch):
+    config, client = dashboard
+    first = run_report(config)
+    second = run_report(config)
+    expected = [(first.run_id, first.total, first.suppressed), (second.run_id, second.total, second.suppressed)]
+    with sqlite3.connect(tmp_path / "inspect.db") as db:
+        rows = db.execute(
+            "SELECT run_id, counts_version, total, suppressed FROM run_summary"
+        ).fetchall()
+    assert len(rows) == 2
+    assert all(row[1] == SUMMARY_VERSION for row in rows)
+    assert {row[0]: (row[2], row[3]) for row in rows} == {
+        first.run_id: (first.total, first.suppressed),
+        second.run_id: (second.total, second.suppressed),
+    }
+
+    import intranet_inspection.web as web_mod
+
+    def boom(*args, **kwargs):
+        raise AssertionError("摘要有效时不应回退逐轮回放")
+
+    monkeypatch.setattr(web_mod, "_report", boom)
+    trend = client.get("/api/trend").json()
+    assert [(r["run_id"], r["total"], r["suppressed"]) for r in trend] == expected
+    assert all(set(r) == {"run_id", "created_at", "config_digest", "total", "suppressed"} for r in trend)
+
+
+def test_trend_falls_back_when_summary_stale_or_missing(dashboard, tmp_path, monkeypatch):
+    config, client = dashboard
+    first = run_report(config)
+    second = run_report(config)
+    with sqlite3.connect(tmp_path / "inspect.db") as db:
+        db.execute("UPDATE run_summary SET counts_version = ? WHERE run_id = ?",
+                   (SUMMARY_VERSION + 1, first.run_id))
+        db.execute("DELETE FROM run_summary WHERE run_id = ?", (second.run_id,))
+
+    import intranet_inspection.web as web_mod
+
+    replayed = []
+    original = web_mod._report
+
+    def counting(loaded, payload):
+        replayed.append(payload["run"]["run_id"])
+        return original(loaded, payload)
+
+    monkeypatch.setattr(web_mod, "_report", counting)
+    trend = client.get("/api/trend").json()
+    assert [(r["run_id"], r["total"], r["suppressed"]) for r in trend] == [
+        (first.run_id, first.total, first.suppressed),
+        (second.run_id, second.total, second.suppressed),
+    ]
+    assert set(replayed) == {first.run_id, second.run_id}
+
+
+def test_trend_falls_back_on_legacy_database_without_summary_table(dashboard, tmp_path, monkeypatch):
+    config, client = dashboard
+    first = run_report(config)
+    with sqlite3.connect(tmp_path / "inspect.db") as db:
+        db.execute("DROP TABLE run_summary")
+
+    import intranet_inspection.web as web_mod
+
+    calls = []
+    original = web_mod._report
+
+    def counting(loaded, payload):
+        calls.append(payload["run"]["run_id"])
+        return original(loaded, payload)
+
+    monkeypatch.setattr(web_mod, "_report", counting)
+    trend = client.get("/api/trend").json()
+    assert calls == [first.run_id]
+    assert [(r["run_id"], r["total"], r["suppressed"]) for r in trend] == [
+        (first.run_id, first.total, first.suppressed)
+    ]
 
 
 def test_package_excludes_frontend_dependencies(tmp_path: Path):

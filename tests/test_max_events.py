@@ -1,7 +1,7 @@
 """``targets.max_events``：单源事件上限（日志暴涨/投毒时的内存兜底）。
 
 语义只有一条：**超限必须出声**。悄悄只读前 N 条会让"没告警"与"没读完"同形，
-所以截断要进 warnings；默认 0 表示不限，不改变既有行为。
+所以截断要进 warnings；默认 100000（保守上限），0 表示显式不限。
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ def _engine(tmp_path, make_reader, text, *, max_events=None):
     return InspectionEngine(loaded, reader=reader, state=StateStore(":memory:"))
 
 
-def test_default_zero_keeps_full_text(tmp_path, make_reader, auth_log_text):
+def test_default_conservative_limit_keeps_full_text(tmp_path, make_reader, auth_log_text):
     result = _engine(tmp_path, make_reader, auth_log_text).run()
     assert "ssh_brute_force" in {f.rule_id for f in result.findings}
     assert not any("max_events" in w for w in result.warnings)
@@ -85,5 +85,12 @@ def test_negative_is_rejected():
         AppConfig.model_validate({"targets": {"max_events": -1}})
 
 
-def test_schema_default_is_zero():
-    assert TargetsConfig().max_events == 0
+def test_schema_default_is_conservative():
+    assert TargetsConfig().max_events == 100_000
+    assert TargetsConfig(max_events=0).max_events == 0
+
+
+def test_explicit_zero_means_unlimited(tmp_path, make_reader):
+    lines = ["2026-11-08T13:21:02+08:00 lab sshd[1]: Failed password for root from 10.0.0.1 port 22 ssh2"] * 5
+    result = _engine(tmp_path, make_reader, "\n".join(lines) + "\n", max_events=0).run()
+    assert not any("max_events" in w for w in result.warnings)
