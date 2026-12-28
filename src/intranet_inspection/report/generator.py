@@ -473,7 +473,7 @@ def prune_reports(out_dir: str | Path, keep: int) -> list[Path]:
 
 _IPV4 = re.compile(r"(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)")
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
-_WIN_USER = re.compile(r"([A-Za-z]:\\Users\\)[^\\\s\"']+")
+_WIN_USER = re.compile(r"([A-Za-z]:[\\/]Users[\\/])[^\\/\s\"']+")
 _UNIX_HOME = re.compile(r"(/home/)[^/\s\"']+")
 _REDACTED_RAW_LINE = "【已脱敏：原始行不随导出发送】"
 
@@ -495,6 +495,10 @@ def _redact_value(value: Any, key: str | None = None) -> Any:
             return [_REDACTED_RAW_LINE for _ in value]
         return [_redact_value(v) for v in value]
     if isinstance(value, str):
+        if key == "raw_text":
+            # markdown 模板渲染的是拼好的 raw_text，不是 raw_lines 列表；
+            # 不单独处理的话 JSON/HTML 是占位、md 却是「遮了 IP 的原文」，三份口径不一。
+            return _REDACTED_RAW_LINE if value else ""
         return _redact_text(value)
     return value
 
@@ -553,10 +557,14 @@ def write_reports(
     extra: Mapping[str, Any] | None = None,
     baseline_paths: Sequence[str] = (),
     keep: int = 0,
+    redact: bool = False,
 ) -> dict[str, Path]:
     """写 ``report.md`` / ``report.html`` / ``report.json``，返回路径表。文件名带时间戳便于归档。
 
     ``keep > 0`` 时写完顺手清理更早的报告（见 :func:`prune_reports`）。
+    ``redact=True`` 时三种格式一起脱敏（``raw_lines`` 换占位、IPv4 / 邮箱 /
+    家目录用户名遮盖、``extra.redacted=true``）—— 脱敏不能只做 JSON 那一份，
+    否则同一轮报告的 md / html 里原文仍跟着走。
     """
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -574,6 +582,9 @@ def write_reports(
         extra=extra,
         baseline_paths=baseline_paths,
     )
+    if redact:
+        context = _redact_value(dict(context))
+        context.setdefault("extra", {})["redacted"] = True
     paths = {
         "markdown": out_dir / f"{stem}.md",
         "html": out_dir / f"{stem}.html",
@@ -581,7 +592,7 @@ def write_reports(
     }
     paths["markdown"].write_text(render_markdown(context), encoding="utf-8")
     paths["html"].write_text(render_html(context), encoding="utf-8")
-    paths["json"].write_text(render_json(bundle, context), encoding="utf-8")
+    paths["json"].write_text(render_json(bundle, context, redact=redact), encoding="utf-8")
     # 清理放在写完之后：先落盘再删旧的，中途崩了至少这一轮的结论是完整的
     prune_reports(out_dir, keep)
     return paths
