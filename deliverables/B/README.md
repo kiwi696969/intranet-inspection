@@ -42,7 +42,7 @@
 | `m8-acceptance.md` | 七项验收、M1~M8 对照、5 分钟演示、已知局限表 |
 | `m8-defense-script.md` | 答辩口述稿（开场、八模块主线、数字清单、12 条预设问答） |
 | `m8-offline-deploy.md` | 离线包部署说明 |
-| `doc-sections.json` | 21 份文档 / 585 节章节快照（`scripts/doc_sections.py` 的数据面） |
+| `doc-sections.json` | 21 份文档 / 586 节章节快照（`scripts/doc_sections.py` 的数据面） |
 | `event-fields.md` / `log-sources.md` / `log-sources-survey.md` | B 与 A 的接口约定、字段与日志源口径 |
 | `proposals/contract-track-source.md` | `track_source` 进 `Reader` 协议的提案，状态已改为「已确认（B，2026-11-15）」 |
 
@@ -85,7 +85,7 @@ python -m intranet_inspection.cli trust accept|verify|show       # FR-3.5 工具
 
 ## 已知局限（不粉饰）
 
-- **离线包 glibc 下限**：12-28 在 Debian 10 容器重建，已从 **2.38 → 2.28**（zip 102 条目 / 13.4 MB / md5 `4ec08667…`；`selfcheck` 6/6、靶场 14 条）；仍不支持 glibc < 2.28（CentOS 7 等），见 `docs/m8-offline-deploy.md §8.1`。
+- **离线包 glibc 下限**：12-28 两跳重建 **2.38 → 2.28（Debian 10）→ 2.17（CentOS 7 基座自编译共享库 CPython 3.10.12）**，zip 101 条目 / 21.3 MB / md5 `0579a5ca…`，`selfcheck` 6/6、靶场 14 条；CentOS 7 / RHEL 7 也可跑，仅 glibc < 2.17 的 EOL 系统例外，见 `docs/m8-offline-deploy.md §8.2`。
 - 「UTF-8 被当 GBK 读又写回」这类合法但错字，机器只能粗检，按共识靠人读。
 - Windows 目录权限位采不到；只认 `\n` 换行；哈希断点复用信 `size+mtime(+inode)`；等保 6 条控制点未覆盖（5/11）。
 - `Event.fields` 12 键全预填换取 checker 不必区分「键不存在 / 键为空」，有约 15% 上限的内存代价（实测否定 A 的 M7 方案 a）。

@@ -191,8 +191,8 @@ inspect run -c config/site.yaml --no-fail-on-high
 | 局限 | 具体到数字 | 怎么绕 |
 |---|---|---|
 | **平台绑定** | 本包只出 `linux-x86_64`；PyInstaller 产物不能跨 OS/架构 | 目标机是 Windows/ARM，就必须在对应平台上重跑 `build_offline.py` |
-| **glibc 下限** | 本包实测 **2.28**（2026-12-28 在 `python:3.10-slim-buster` / Debian 10 容器重建；旧读数 2.38 为 Ubuntu 24.04 构建）。**能跑**：Ubuntu 20.04(2.31) / 22.04(2.35) / 24.04、Debian 10~13、RHEL/Rocky 8(2.28)+、麒麟 V10、统信 UOS（2.28–2.31）。**仍不行**：CentOS 7(2.17)、Ubuntu 18.04(2.27)、Debian 9(2.24) | 重建步骤见 §8.1；glibc < 2.28 需更老构建机（如 CentOS 7 内自编译 `--enable-shared` 的 Python 3.10），或目标机用 venv 方案 |
-| **不是单文件** | `bin/` 是目录（约 26 MB，zip 13.4 MB / 102 条目） | 用 tar 保留权限位更稳 |
+| **glibc 下限** | 本包实测 **2.17**（2026-12-28 在 CentOS 7 / `manylinux2014` 容器重建；当日读数链：Ubuntu 24.04 2.38 → Debian 10 2.28 → CentOS 7 **2.17**）。**能跑**：CentOS 7(2.17) / RHEL 7、Ubuntu 18.04(2.27) / 20.04(2.31) / 22.04(2.35) / 24.04、Debian 9~13、RHEL/Rocky 8+、麒麟 V10、统信 UOS —— 即所有 glibc ≥ 2.17 的发行版 | 重建步骤见 §8.1 / §8.2；glibc < 2.17（CentOS 6 2.12、Ubuntu 12.04 2.15 等已 EOL）才需更老构建机或目标机 venv |
+| **不是单文件** | `bin/` 是目录（装后约 52 MB / zip 21.3 MB / 101 条目，glibc 2.17 版；2.28 中间版为 26 MB / 13.4 MB / 102 条目） | 用 tar 保留权限位更稳 |
 | **首启稍慢** | 实测 `inspect version` 0.29–0.31 s，六项自检 0.68 s（onedir，页缓存冷时） | 无（比 onefile 每次解压快一个数量级） |
 | **`sed -i` 是 GNU 语法** | `install.sh` 在 macOS 上会报 `invalid option -- i` | Linux 目标机不受影响；macOS 上手工替换 `@APP@` |
 | **演示靶场是"造的"** | `demo/` 里的 passwd/日志是固定内容，不是这台机器的真实状态 | 真巡检改 `config/site.yaml` 的 `targets` 指向真实路径 |
@@ -233,7 +233,55 @@ docker run --rm -v "$PWD":/work -w /work inspect-builder:glibc228 \
 
 > 备注：`quay.io/pypa/manylinux2014_x86_64`（glibc 2.17）镜像可拉，但它自带的
 > `/opt/python/cp310-cp310` 是静态 libpython（`Py_ENABLE_SHARED=0`），被
-> `build_offline.py` 的 `_has_shared_lib` 直接拒绝；要出 2.17 包需在该镜像里自编译共享库 Python。
+> `build_offline.py` 的 `_has_shared_lib` 直接拒绝；要出 2.17 包需在该镜像里自编译共享库 Python（**同日已完成，见 §8.2**）。
+
+### 8.2 再往下：glibc 2.17（CentOS 7）重建记录（2026-12-28）
+
+CentOS 7 基座是 `quay.io/pypa/manylinux2014_x86_64`（glibc 2.17）。它自带的 `/opt/python/cp310-cp310` 是静态 libpython，
+所以先在该镜像里**自编译共享库 CPython 3.10.12**（OpenSSL 用 EPEL7 的 `openssl11` 1.1.1k），再跑同一个构建脚本：
+
+```bash
+# ① 基座准备：CentOS 7 源切清华 centos-vault；SCLo 源在 vault 已 403 → 禁用；装 devel 依赖
+docker run --name mk-builder217 quay.io/pypa/manylinux2014_x86_64:latest bash -c '
+sed -i -e "s|^mirrorlist=|#mirrorlist=|g" \
+       -e "s|^#\?baseurl=http://mirror.centos.org/centos/\$releasever|baseurl=https://mirrors.tuna.tsinghua.edu.cn/centos-vault/7.9.2009|g" \
+       -e "s|^#\?baseurl=http://vault.centos.org/centos/\$releasever|baseurl=https://mirrors.tuna.tsinghua.edu.cn/centos-vault/7.9.2009|g" \
+       /etc/yum.repos.d/CentOS-Base.repo
+sed -i "s|^enabled=1|enabled=0|g" /etc/yum.repos.d/CentOS-SCLo-*.repo 2>/dev/null || true
+yum -y -q --disablerepo="centos-sclo-*" install sqlite-devel libffi-devel xz-devel bzip2-devel \
+  readline-devel gdbm-devel ncurses-devel openssl11 openssl11-devel'
+docker commit mk-builder217 inspect-builder:centos7-base && docker rm mk-builder217
+
+# ② 自编译 CPython 3.10.12（--enable-shared + openssl11）；源码取自
+#    mirrors.tuna.tsinghua.edu.cn/python/3.10.12/Python-3.10.12.tgz，解到 /py-src
+docker run --name py-build -v /root/py-src:/py-src inspect-builder:centos7-base bash -c '
+mkdir -p /opt/openssl11/include /opt/openssl11/lib
+ln -sfn /usr/include/openssl11/openssl /opt/openssl11/include/openssl
+ln -sfn /usr/lib64/openssl11/libssl.so /usr/lib64/openssl11/libcrypto.so /opt/openssl11/lib/
+cd /py-src && tar xzf Python-3.10.12.tgz && cd Python-3.10.12
+./configure --prefix=/opt/py310 --enable-shared --with-openssl=/opt/openssl11 \
+  LDFLAGS="-Wl,-rpath,/opt/py310/lib -Wl,-rpath,/usr/lib64/openssl11"
+make -j18 && make install
+/opt/py310/bin/python3 -m pip install -q --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
+  pyinstaller typer rich pyyaml pydantic jinja2'
+docker commit py-build inspect-builder:glibc217 && docker rm py-build
+
+# ③ 同一个 build_offline.py，只换解释器与上限
+docker run --rm -v "$PWD":/work -w /work inspect-builder:glibc217 \
+  /opt/py310/bin/python3 scripts/build_offline.py --python /opt/py310/bin/python3 --max-glibc 2.17
+```
+
+实测（2026-12-28，主干 `4b484d1`）：
+
+| 项 | 值 |
+|---|---|
+| glibc 下限 | **2.17**（`objdump -T` 扫 `bin/inspect` 与 `_internal/*.so`） |
+| 构建环境 | CentOS 7 基座 / CPython 3.10.12（`--enable-shared`，自编译）/ OpenSSL 1.1.1k（EPEL7 `openssl11`）/ SQLite 3.7.17 / PyInstaller 6.22.3 |
+| 产物体积 | 装后 52.1 MB（100 文件）→ zip **101 条目 / 21.3 MB**，md5 `0579a5cad1167d9e422b3b53acf533b3` |
+| 构建期自证 | 换路径安装成功；`selfcheck` 6/6 PASS；靶场 14 条（high 10 / medium 3 / low 1 / info 0）；报告 31 KB；基线三态未变形 |
+
+> 自证本身就跑在 glibc 2.17 的 CentOS 7 容器里 —— 等价于 CentOS 7 真机验证。
+> glibc < 2.17 只剩 CentOS 6（2.12）/ Ubuntu 12.04（2.15）这类已 EOL 的系统，不再追。
 
 ---
 
