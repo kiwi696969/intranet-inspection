@@ -90,6 +90,8 @@ class ReportOutcome:
     #: 这份报告写的是哪一轮
     run_id: str = ""
     finished_at: str = ""
+    #: 这份报告是否做过脱敏导出（``--redact``）
+    redacted: bool = False
     #: 这一轮的引擎结果（``RunResult``）。只给 ``inspect run --report`` 用：
     #: 它要在终端打印"本轮告警"明细，而明细只存在于 ``RunResult.findings`` 里。
     #: 不给这个字段，``run --report`` 就只能再跑一次引擎——那正是要消灭的事。
@@ -126,6 +128,7 @@ def run_report(
     cli_overrides: Optional[dict[str, object]] = None,
     fallback_compliance: Path = Path("rules/compliance.yaml"),
     host: Optional[str] = None,
+    redact: bool = False,
 ) -> ReportOutcome:
     """**现场跑一轮**并写报告（``--fresh``）。不打印、不退出。"""
     _check_mode(mode)
@@ -144,6 +147,7 @@ def run_report(
         host=host,
         fallback_compliance=fallback_compliance,
         replay=False,
+        redact=redact,
     )
 
 
@@ -156,6 +160,7 @@ def report_from_snapshot(
     cli_overrides: Optional[dict[str, object]] = None,
     fallback_compliance: Path = Path("rules/compliance.yaml"),
     host: Optional[str] = None,
+    redact: bool = False,
 ) -> ReportOutcome:
     """从**快照回放**出报告（默认路径）。不重跑、不投递、不碰 ``alert_state.json``。"""
     loaded = load_config(config, cli_overrides=dict(cli_overrides or {}))
@@ -169,6 +174,7 @@ def report_from_snapshot(
         host=host,
         fallback_compliance=fallback_compliance,
         replay=True,
+        redact=redact,
     )
 
 
@@ -180,6 +186,7 @@ def report_from_result(
     keep: Optional[int] = None,
     host: Optional[str] = None,
     fallback_compliance: Path = Path("rules/compliance.yaml"),
+    redact: bool = False,
 ) -> ReportOutcome:
     """用**已经跑完**的那一轮出报告（``inspect run --report``）。
 
@@ -199,6 +206,7 @@ def report_from_result(
         host=host,
         fallback_compliance=fallback_compliance,
         replay=False,
+        redact=redact,
     )
 
 
@@ -281,6 +289,7 @@ def _render(
     host: Optional[str],
     fallback_compliance: Path,
     replay: bool,
+    redact: bool = False,
 ) -> ReportOutcome:
     """把一份 ``RunResult`` 走完告警 → 合规矩阵 → 落盘。
 
@@ -295,6 +304,7 @@ def _render(
     # 存 ISO 会让两处各写一次 ``T`` 替换，两处早晚不一致
     outcome = ReportOutcome(
         source=SOURCE_REPLAY if replay else SOURCE_FRESH,
+        redacted=redact,
         run_id=str(getattr(result, "run_id", "") or ""),
         finished_at=finished_at.astimezone().strftime("%Y-%m-%d %H:%M:%S")
         if finished_at
@@ -350,6 +360,7 @@ def _render(
         # 模板不许自己写一份 —— 写死的清单会跟实际配置走散（详见 generator 的注释）。
         baseline_paths=list(app.targets.baseline_paths or ()),
         keep=effective_keep,
+        redact=redact,
     )
 
     outcome.counts = bundle.counts()
@@ -405,6 +416,8 @@ def print_outcome(outcome: ReportOutcome, *, title: str = "报告已生成") -> 
         "是" if outcome.conclusion_complete else f"否（{outcome.undetermined} 项未判定）",
     )
     table.add_row("等保覆盖", f"{outcome.covered}/{outcome.clauses} 个控制点")
+    if outcome.redacted:
+        table.add_row("脱敏", "已脱敏（raw_lines 占位，IPv4 / 邮箱 / 家目录用户名遮盖）")
     if replay:
         table.add_row("通道", "快照回放，未投递（要投递用 --fresh）")
     else:
@@ -452,6 +465,11 @@ def report_command(
         "--fail-on-high/--no-fail-on-high",
         help="存在高危时退出码为 1，便于 cron 判定（与 run 同口径）",
     ),
+    redact: bool = typer.Option(
+        False,
+        "--redact",
+        help="脱敏导出：raw_lines 原文占位，IPv4 / 邮箱 / 家目录用户名遮盖（md/html/json 三份同步）",
+    ),
 ) -> None:
     """生成 Markdown + HTML 报告。
 
@@ -470,6 +488,7 @@ def report_command(
                 keep=keep,
                 dry_run=dry_run,
                 cli_overrides=overrides,
+                redact=redact,
             )
         else:
             if run_id is not None or mode != "auto" or dry_run is not None:
@@ -484,6 +503,7 @@ def report_command(
                 out_dir=out_dir,
                 keep=keep,
                 cli_overrides=overrides,
+                redact=redact,
             )
     except Exception as exc:  # noqa: BLE001  配置/引擎错误都要给出可读原因
         console.print(f"报告生成失败：{exc}", style="red", markup=False, highlight=False)

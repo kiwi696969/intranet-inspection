@@ -128,3 +128,13 @@ def test_demo_tamper_still_rebuilds_baseline(tmp_path, capsys):
     demo.build(tamper=True)
     assert baseline.is_file()
     assert "基线：" in capsys.readouterr().out
+
+
+def test_adversarial_probes_registry_and_list(capsys):
+    """对抗探针脚本：6 个探针注册齐全，--list 不碰仓库文件。"""
+    mod = _load("adversarial_probes")
+    assert len(mod.PROBES) == 6
+    assert mod.main(["--list"]) == 0
+    names = capsys.readouterr().out.split()
+    assert "deleted_doc_section" in names
+    assert "manifest_tampered" in names

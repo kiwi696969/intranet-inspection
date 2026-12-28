@@ -35,13 +35,13 @@
 - **趋势摘要按版本缓存 + 自动回退**：`save_snapshot` 同时写 `run_summary`（schema v5，`SUMMARY_VERSION`、`payload_bytes`）；`/api/trend` 只在校验通过时用摘要，版本不符 / 缺摘要 / 老库无表 / 字节数不符一律回退逐轮回放；快照坏掉时 `total=null` 是**断点**，不是 0 告警。
 - **处置台账哈希链的边界**：`prev_hash` / `entry_hash`（SHA-256 链）只能「发现被改」并定位到第一条断链，挡不住有写权限的人整链重算；旧台账首次写入自动补列，旧条目不参与链；脱敏导出（`redact=1`）把 `raw_lines` 换占位并遮 IPv4 / 邮箱 / 家目录用户名，自定义敏感串仍需人工复核。
 
-## 4. 实测数字（2026-12-26，main）
+## 4. 实测数字（以 `cross_review.py` 输出为准）
 
 | 项 | 值 | 怎么得到 |
 |---|---|---|
-| 测试 | **1382 passed / 1269 定义 / 93 个测试文件** | `python -m pytest -q`、`python tools/check_tests_unique.py` |
-| 覆盖率 | **8124 句 / 未覆盖 483 / 94%** | `python -m pytest -q --cov=intranet_inspection --cov-report=term` |
-| 打包复检 | **372 条目、0 编译产物** | `python scripts/acceptance.py --quick` |
+| 测试 | **1385 passed / 1272 定义 / 93 个测试文件** | `python -m pytest -q`、`python tools/check_tests_unique.py` |
+| 覆盖率 | **8132 句 / 未覆盖 484 / 94%** | `python -m pytest -q --cov=intranet_inspection --cov-report=term` |
+| 打包复检 | **373 条目、0 编译产物** | `python scripts/acceptance.py --quick` |
 | 文档快照 | **21 份 / 584 节**（只增不减） | `python scripts/doc_sections.py` |
 | 离线评测 | `synthetic-v2`，24 例合成样本（TP 11 / FP 1 / TN 11 / FN 1） | `inspect evaluate` |
 | 装机自检 | 6/6 PASS | `inspect selfcheck` |
@@ -70,6 +70,7 @@ python -m venv .venv
 # 与实测版本完全一致：python -m pip install -r requirements.lock && python -m pip install -e . --no-deps
 python -m pip install -e ".[dev]"
 python scripts/cross_review.py          # 一键：6 项检查 + 文档数字对账（约 1 分钟；--quick 跳过 pytest）
+python scripts/adversarial_probes.py    # 对抗探针：6 项「故意破坏必须红」，自动还原
 ```
 
 分步就是 `cross_review.py` 跑的 6 条：`pytest -q`、`scripts/doc_sections.py`、`scripts/acceptance.py --quick`、`inspect selfcheck`、`inspect trust verify --delivery`、`inspect evaluate`。
@@ -90,16 +91,22 @@ inspect run -c var/demo/config.yaml --no-fail-on-high
 inspect diff -c var/demo/config.yaml
 ```
 
+转交前脱敏：`inspect report --redact`（md / html / json 三份同步：`raw_lines` 换占位，IPv4 / 邮箱 / 家目录用户名遮盖，`extra.redacted=true`）。
+
 ## 7. 对抗探针（会红才算有守卫）
 
-| 探针 | 做法 | 期望 |
+一条命令全跑并逐字节还原：`python scripts/adversarial_probes.py`（期望 6/6 PASS）。
+
+| 探针（脚本内名） | 故意做什么 | 期望 |
 |---|---|---|
-| 删一节文档 | 删 `docs/contract.md` 任一 `## ` 标题后跑 `python scripts/doc_sections.py` | 退出码 1，列出被删章节名（测完还原） |
-| 规则名写错 | `inspect run -c var/demo/config.yaml --only no_such_rule` | 退出码 2，列 12 条可用规则 |
-| 盲测文件坏 | `inspect evaluate --dataset nope.json` | 退出码 1，「无法读取标注样本」 |
-| 动规则文件 | 改 `rules/builtin.yaml` 任一阈值后 `inspect trust verify --delivery` | 退出码 2，列出 modified 文件 |
-| 只读看板写处置 | `inspect web` 后不带令牌同源外 POST `/api/reviews` | 403 |
-| 篡改台账 | 改 `var/trust/delivery-manifest.json` 任一条哈希后 `trust verify --delivery` | 退出码 2，报 modified |
+| 删文档小节 `deleted_doc_section` | 删 `docs/contract.md` 一个 `## ` 标题 | `doc_sections.py` 退出 1，报出被删章节名 |
+| 改交付文件 `delivery_file_changed` | 往 `README.md` 追加一行 | `trust verify --delivery` 退出 2，列 modified `README.md` |
+| 规则名写错 `bad_rule_id` | `inspect run --only no_such_rule` | 退出 2，「规则 ID 不存在」并列 12 条可用规则 |
+| 盲测文件坏 `bad_dataset` | `inspect evaluate --dataset nope.json` | 退出 1，「无法读取标注样本」 |
+| 篡改台账 `manifest_tampered` | 把台账里 `docs/contract.md` 的哈希改成 64 个 0 | 退出 2，指出该文件与台账不符 |
+| 只读看板写处置 `readonly_web` | 不开 `--review` 直接 POST `/api/reviews` | HTTP 403 |
+
+> 注意：`--delivery` 台账覆盖的是 `README.md` + `docs/` + `scripts/`，不含 `rules/`；改规则文件不会被它在 `--delivery` 口径下报出（规则完整性走 `inspect trust verify` 代码面台账）。
 
 ## 8. 我们审别组时的七条对照
 

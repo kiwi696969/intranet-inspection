@@ -53,7 +53,7 @@ inspect web -c var/demo/config.yaml
 - **操作者**：每条记录写 `operator`，取请求体 `operator` 字段，缺省用启动看板的系统登录用户，都没有则记「未署名」。`POST /api/reviews` 请求体可附带 `"operator": "姓名"`（≤64 字符）。
 - **审计哈希链**：每条记录带 `prev_hash` / `entry_hash`（SHA-256 链，覆盖指纹、状态、备注、时间、run_id、规则、摘要/算法版本与操作者）。`GET /api/reviews` 返回 `chain: {ok, entries, broken_at, reason}`；`verify_chain()` 能定位被改动的第一条版本号。升级前的旧台账在首次写入时自动补列，旧条目不参与链校验。哈希链用于发现篡改，不阻止有写权限者整链重算。
 - **并发**：写事务 `BEGIN IMMEDIATE` + `busy_timeout=5000`/连接超时 10s，避免并发写入互相覆盖；锁冲突返回 503。
-- **脱敏导出**：`GET /api/report?run_id=<id>&output=json&redact=1` 返回脱敏 JSON：`raw_lines` 原文替换为「已脱敏」占位（保留条数），IPv4/邮箱/`C:\Users\…` 与 `/home/…` 用户名替换为 `<ip>`/`<email>`/`<user>`，并在 `extra.redacted=true` 标记。默认导出与页面显示不变；脱敏不保证覆盖所有自定义敏感格式，转交前仍需人工检查。
+- **脱敏导出**：`GET /api/report?run_id=<id>&output=json&redact=1` 返回脱敏 JSON：`raw_lines` 原文替换为「已脱敏」占位（保留条数），IPv4/邮箱/`C:\Users\…` 与 `/home/…` 用户名替换为 `<ip>`/`<email>`/`<user>`，并在 `extra.redacted=true` 标记。默认导出与页面显示不变；脱敏不保证覆盖所有自定义敏感格式，转交前仍需人工检查。命令行同口径：`inspect report --redact`（md / html / json 三份同步脱敏）。
 
 ### 外部标注样本（盲测集）
 

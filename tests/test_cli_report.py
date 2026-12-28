@@ -126,3 +126,33 @@ def test_report_dir_is_created(config_path: Path) -> None:
     outcome = run_report(str(config_path), out_dir=str(target))
     assert outcome.paths["markdown"].parent == target
     assert target.is_dir()
+
+
+def test_redacted_report_hides_sensitive_data_in_all_three_formats(config_path: Path) -> None:
+    """`inspect report --redact`：md / html / json 三份一起脱敏，不能只脱 JSON 那份。"""
+    import json
+    import re
+
+    outcome = run_report(str(config_path), redact=True)
+    assert outcome.redacted is True
+
+    body = json.loads(outcome.paths["json"].read_text(encoding="utf-8"))
+    assert body["extra"]["redacted"] is True
+    assert not re.search(r"(?<!\d)(?:\d{1,3}\.){3}\d{1,3}(?!\d)", json.dumps(body, ensure_ascii=False))
+    for name in ("markdown", "html"):
+        text = outcome.paths[name].read_text(encoding="utf-8")
+        assert "【已脱敏" in text
+        # 模板里有一条静态示例 IP（10.0.0.5），不能断言「全文没有 IP」；
+        # 断言样本日志里的真实地址已被遮掉
+        for real in ("192.168.96.1", "192.168.96.129", "203.0.113.45"):
+            assert real not in text
+
+
+def test_redact_text_masks_windows_forward_slash_and_unix_home() -> None:
+    """脱敏正则要认 Windows 正斜杠路径（配置里路径常写成 C:/Users/...）。"""
+    from intranet_inspection.report.generator import _redact_text
+
+    text = _redact_text(r"C:/Users/alice/x C:\Users\bob\y /home/carol/.ssh 10.0.0.5 a@b.com")
+    assert "alice" not in text and "bob" not in text and "carol" not in text
+    assert "10.0.0.5" not in text and "a@b.com" not in text
+    assert text.count("<user>") == 3 and "<ip>" in text and "<email>" in text

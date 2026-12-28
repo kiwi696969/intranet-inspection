@@ -3,7 +3,7 @@
 运行于内网的轻量级安全巡检工具，零外网依赖。对主机日志、文件完整性、配置合规做周期性巡检，
 输出**可解释告警（证据链）**与**等保 2.0 合规证据**，支持**快照回放**与**增量巡检**。
 
-> 当前状态：契约 **v1.7** 已冻结 · **1382 用例通过** · 三方成果已合成一条主干：
+> 当前状态：契约 **v1.7** 已冻结 · **1385 用例通过** · 三方成果已合成一条主干：
 > B 的 M1–M6（reader / preprocess / checks / baseline / 输入快照 / **两次快照差异对比** /
 > 装机自证），C 的 M5–M6 报告层（alert / report / compliance / **一轮出报告**），
 > A 的 M4–M5（FR-1 全七条 + 守护模式 + **结果快照与报告回放**）。
@@ -119,6 +119,7 @@ inspect report --fresh               # 现场跑一轮再出报告（要投递�
 inspect report --run 20261115-1932-a1b2  # 回放指定一轮（state show 里标了"可回放"的）
 inspect report --fresh --dry-run     # 影子模式：出报告但不投递告警通道
 inspect report --keep 30             # 只保留最近 30 轮报告（守护模式下必须配）
+inspect report --redact              # 脱敏导出：md/html/json 同步遮盖原文行、IPv4、邮箱、家目录用户名
 inspect compliance check             # 等保映射自检 + 覆盖矩阵（CI 里跑这条）
 
 inspect state show                   # 状态库：记住多少指纹、缓存哪些源、哪几轮可回放
@@ -179,6 +180,7 @@ inspect config validate          # 先确认配置能被正确理解
 inspect checkers
 pytest -q
 python scripts/cross_review.py   # 互检一键：6 项检查 + 文档数字对账（详见 docs/review-guide.md）
+python scripts/adversarial_probes.py   # 对抗探针：6 项故意破坏必须红，测完自动还原
 ```
 
 离线环境请先在有网机器上 `pip download` 后拷贝 wheel，参考《部署文档》（第 8 周产出）。
