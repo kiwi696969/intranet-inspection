@@ -191,8 +191,8 @@ inspect run -c config/site.yaml --no-fail-on-high
 | 局限 | 具体到数字 | 怎么绕 |
 |---|---|---|
 | **平台绑定** | 本包只出 `linux-x86_64`；PyInstaller 产物不能跨 OS/架构 | 目标机是 Windows/ARM，就必须在对应平台上重跑 `build_offline.py` |
-| **glibc 下限** | 本包实测 **2.38**（Ubuntu 24.04 构建）。Ubuntu 22.04=2.35、Ubuntu 20.04=2.31、RHEL 8=2.28、CentOS 7=2.17、麒麟 V10 / 统信 UOS（多在 2.28–2.31）**全部跑不了** | 在**最老的目标发行版**上构建（如 `centos:7` / `debian:10` 容器里跑同一个脚本），或在目标机用 venv 方案 |
-| **不是单文件** | `bin/` 是目录（约 35 MB，zip 17 MB） | 用 tar 保留权限位更稳 |
+| **glibc 下限** | 本包实测 **2.28**（2026-12-28 在 `python:3.10-slim-buster` / Debian 10 容器重建；旧读数 2.38 为 Ubuntu 24.04 构建）。**能跑**：Ubuntu 20.04(2.31) / 22.04(2.35) / 24.04、Debian 10~13、RHEL/Rocky 8(2.28)+、麒麟 V10、统信 UOS（2.28–2.31）。**仍不行**：CentOS 7(2.17)、Ubuntu 18.04(2.27)、Debian 9(2.24) | 重建步骤见 §8.1；glibc < 2.28 需更老构建机（如 CentOS 7 内自编译 `--enable-shared` 的 Python 3.10），或目标机用 venv 方案 |
+| **不是单文件** | `bin/` 是目录（约 26 MB，zip 13.4 MB / 102 条目） | 用 tar 保留权限位更稳 |
 | **首启稍慢** | 实测 `inspect version` 0.29–0.31 s，六项自检 0.68 s（onedir，页缓存冷时） | 无（比 onefile 每次解压快一个数量级） |
 | **`sed -i` 是 GNU 语法** | `install.sh` 在 macOS 上会报 `invalid option -- i` | Linux 目标机不受影响；macOS 上手工替换 `@APP@` |
 | **演示靶场是"造的"** | `demo/` 里的 passwd/日志是固定内容，不是这台机器的真实状态 | 真巡检改 `config/site.yaml` 的 `targets` 指向真实路径 |
@@ -200,6 +200,40 @@ inspect run -c config/site.yaml --no-fail-on-high
 > glibc 那个数字是构建时从二进制的符号版本里读出来的（`BUILD-INFO.txt`），不是估的。
 > 只扫启动器会得到一个**乐观到危险**的 2.14 —— 真正把下限顶上去的是
 > `_internal/libpython3.12.so`，所以脚本扫整个 `_internal/`。
+
+### 8.1 重建记录：glibc 2.38 → 2.28（2026-12-28）
+
+构建机就是这台 Windows 的 WSL2 `Ubuntu-24.04` 里**已装好的 Docker 29.1.3**（不需要 Docker Desktop / Windows 管理员权限）。
+镜像走 `docker.m.daocloud.io`（本网络直连 Docker Hub 超时）；Debian 10 的 apt 源已迁 archive，`binutils` 从 `archive.debian.org` 装。
+`scripts/build_offline.py` 一行未改：
+
+```bash
+docker run --name mk-builder docker.m.daocloud.io/library/python:3.10-slim-buster bash -c '
+cat > /etc/apt/sources.list <<LIST
+deb http://archive.debian.org/debian buster main
+deb http://archive.debian.org/debian-security buster/updates main
+LIST
+apt-get -o Acquire::Check-Valid-Until=false update -qq && apt-get install -y -qq binutils
+python -m pip install -q --no-cache-dir -i https://pypi.tuna.tsinghua.edu.cn/simple \
+  pyinstaller typer rich pyyaml pydantic jinja2'
+docker commit mk-builder inspect-builder:glibc228 && docker rm mk-builder
+
+docker run --rm -v "$PWD":/work -w /work inspect-builder:glibc228 \
+  python scripts/build_offline.py --python "$(command -v python)" --max-glibc 2.28
+```
+
+本次实测（2026-12-28，主干 `23215d1`）：
+
+| 项 | 值 |
+|---|---|
+| glibc 下限 | **2.28**（`objdump -T` 扫 `bin/inspect` 与 `_internal/*.so`，来源 objdump） |
+| 冻结解释器 | Python 3.10.12（Debian 10）/ PyInstaller 6.22.3 `--onedir` |
+| 产物体积 | 26.1 MB（101 文件）→ zip **102 条目 / 13.4 MB**，md5 `4ec0866711140500d354513aeb6c12e6` |
+| 构建期自证 | 换路径安装成功；`selfcheck` 6/6 PASS；靶场 14 条（high 10 / medium 3 / low 1 / info 0）；报告 31 KB；基线三态未变形 |
+
+> 备注：`quay.io/pypa/manylinux2014_x86_64`（glibc 2.17）镜像可拉，但它自带的
+> `/opt/python/cp310-cp310` 是静态 libpython（`Py_ENABLE_SHARED=0`），被
+> `build_offline.py` 的 `_has_shared_lib` 直接拒绝；要出 2.17 包需在该镜像里自编译共享库 Python。
 
 ---
 

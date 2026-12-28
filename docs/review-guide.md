@@ -42,7 +42,7 @@
 | 测试 | **1385 passed / 1272 定义 / 93 个测试文件** | `python -m pytest -q`、`python tools/check_tests_unique.py` |
 | 覆盖率 | **8132 句 / 未覆盖 484 / 94%** | `python -m pytest -q --cov=intranet_inspection --cov-report=term` |
 | 打包复检 | **373 条目、0 编译产物** | `python scripts/acceptance.py --quick` |
-| 文档快照 | **21 份 / 584 节**（只增不减） | `python scripts/doc_sections.py` |
+| 文档快照 | **21 份 / 585 节**（只增不减） | `python scripts/doc_sections.py` |
 | 离线评测 | `synthetic-v2`，24 例合成样本（TP 11 / FP 1 / TN 11 / FN 1） | `inspect evaluate` |
 | 装机自检 | 6/6 PASS | `inspect selfcheck` |
 
@@ -51,7 +51,7 @@
 | # | 项 | 状态 | 说明 |
 |---|---|---|---|
 | 1 | 评测样本是合成的 | 局限 | 24 例只直接覆盖 `file_integrity`；12 条内置规则其余 11 条未纳入盲测。真实标注请走 `inspect evaluate --dataset <json>`（格式见 `frontend/README.md`） |
-| 2 | 离线包 glibc 下限 ≥ 2.38 | 未解决 | 构建机为 Ubuntu 24.04；需旧发行版构建机重建（`scripts/build_offline.py` + `--max-glibc` 防假装支持） |
+| 2 | 离线包 glibc 下限 | 已改善至 **2.28**（12-28 Debian 10 重建） | 覆盖 Ubuntu 20.04+/22.04、Debian 10+、RHEL/Rocky 8+、麒麟 V10、统信 UOS；**仍不支持 glibc < 2.28**（CentOS 7 2.17、Ubuntu 18.04、Debian 9）。重建命令见 `docs/m8-offline-deploy.md §8.1` |
 | 3 | Windows 采不到目录权限位 | 边界 | 权限类规则在 Windows 上产出「未判定」，不当「没问题」 |
 | 4 | 只认 `\n` 换行 | 边界 | 旧 Mac 风格 `\r` 会合并成一行，发警告不自动转（转了就改字节、哈希失效） |
 | 5 | 断点复用信 `size+mtime(+inode)` | 边界 | 中断窗口内 `cp -p` 改文件可能漏报，可关闭续检 |
