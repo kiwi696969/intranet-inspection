@@ -111,7 +111,7 @@ python scripts/acceptance.py --quick
 | 7 | **解析占 92% 耗时** | 10 万行分段 2863 ms（Windows）/ 1318 ms（Ubuntu），解析段 2604 / 1217 ms；引擎端到端 1755 / 1472 ms。分段之和大于端到端是正常的：③ 内部又读又解码了一遍 | 已做过两轮优化（−27%）；再往前要"引擎先按规则筛行"，属接口改动。**峰值内存也在这条线上**：283 MB（10 万行）→ 525 MB（20 万行），根因是 `Event.fields` 预填 12 键（契约换确定性），三条改法见 `docs/a-delivery-m7.md` §5.3 | A 决策 / B 实现 |
 | 8 | **等保 8.1.4.5/6/8/9/10/11 未覆盖（6 条）** | 合规矩阵 **5/11** | 属工具边界外（要杀软 API / TPM / CMDB / 取证工具 / 数据分级台账），已逐条登记原因与下一步。**分母是 11 不是 10**：11-21 才订正 `.8 数据保密性` 整条缺失、此后整体错位一格 | C |
 | 9 | ~~等保 8.1.4.7（数据完整性）未覆盖~~ **已解决（11-21 挂上）** | 原先卡两处，其中②（`extras["baseline_path"]` 未注入）已在 11-15 修掉，`file_integrity` 现在能出真结论（demo 3 条：改/删 high、增 medium）。剩下的只是「要不要挂 8.1.4.7」的判据问题：原定论把标准里的「重要数据」窄化成「业务数据」，标准原文并无此限定 | A 已提修订方案 `docs/a-m6-compliance-proposal.md`：应挂 `8.1.4.7`（覆盖 4/10 → 5/10），并在报告写明取证范围只到 `baseline_paths` 实际登记的路径 | C（落 `compliance.yaml`）/ A（跟着改三处断言与渲染）|
-| 10 | **离线包只支持 glibc ≥ 2.38** | Ubuntu 22.04（2.35）、RHEL 8（2.28）、CentOS 7（2.17）、麒麟 V10 / 统信 UOS 全部装不上，启动即 `GLIBC_2.38 not found`；目前只有 Ubuntu 24.04 / Debian 13 及更新的发行版能跑 | **不是 PyInstaller 的选择，是构建机太新**：Ubuntu 24.04 的 gcc 把 `strtol` 一族重定向到 glibc 2.38 才引入的 `__isoc23_*` 符号，而 `libpython3.12.so` 必须随包、它自己也带这批符号 —— "删副本让目标机用自己的库"这条路不通（最小镜像里连 `libexpat` 都没有）。**唯一正解是换构建机** | B（构建）：在**目标机里最老的发行版**上跑同一个 `build_offline.py`，脚本不用改；A（验收）：重建后重跑第六节的 `env -i` 验真 |
+| 10 | **离线包只支持 glibc ≥ 2.38** | Ubuntu 22.04（2.35）、RHEL 8（2.28）、CentOS 7（2.17）、麒麟 V10 / 统信 UOS 全部装不上，启动即 `GLIBC_2.38 not found`；目前只有 Ubuntu 24.04 / Debian 13 及更新的发行版能跑 | **12-28 已重建为 2.28**（Debian 10 容器，见 `docs/m8-offline-deploy.md §8.1`）；仍不覆盖 glibc < 2.28（CentOS 7 2.17）。原判：不是 PyInstaller 的选择，是构建机太新：Ubuntu 24.04 的 gcc 把 `strtol` 一族重定向到 glibc 2.38 才引入的 `__isoc23_*` 符号，而 `libpython3.12.so` 必须随包、它自己也带这批符号 —— "删副本让目标机用自己的库"这条路不通（最小镜像里连 `libexpat` 都没有）。**唯一正解是换构建机** | B（构建）：在**目标机里最老的发行版**上跑同一个 `build_offline.py`，脚本不用改；A（验收）：重建后重跑第六节的 `env -i` 验真 |
 
 ---
 
@@ -181,6 +181,12 @@ env -i PATH=/usr/bin:/bin ./bin/inspect selfcheck           # ③ 六项自检
 
 ### 6.3 一个必须说清楚的硬限制：glibc ≥ 2.38
 
+> **12-28 更新（已重建，下限 2.28）**：在 WSL2 已装 Docker 的 `python:3.10-slim-buster`（Debian 10）容器里跑同一个
+> `build_offline.py --max-glibc 2.28`，实测 **glibc 2.28**、`selfcheck` 6/6、靶场 14 条（10/3/1）、zip 102 条目 /
+> 13.4 MB / md5 `4ec0866711140500d354513aeb6c12e6`；命令与自证见 `docs/m8-offline-deploy.md §8.1`。
+> 覆盖 Ubuntu 20.04+、Debian 10+、RHEL/Rocky 8+、麒麟 V10、统信 UOS；**仍不支持 glibc < 2.28**（CentOS 7 等）。
+> 以下 2.38 的符号分析保留作当轮记录。
+
 `BUILD-INFO.txt` 写「glibc 下限 2.38」。这个数字是真的，但**它不是启动器的要求**：
 
 ```
@@ -225,7 +231,7 @@ C23 兼容符号。Ubuntu 24.04 的 gcc + 头文件会把 `strtol` 一族重定�
 
 | 文件 | 状态 | 说明 |
 |---|---|---|
-| `intranet-inspection-0.1.0-linux-x86_64.zip` | 已构建 | 离线部署包：**76 个文件 / 17.0 MB**，md5 `13dac835d9e45f20a9d5c68cc734d635`；**glibc ≥ 2.38**（见 6.3）|
+| `intranet-inspection-0.1.0-linux-x86_64.zip` | 已构建（12-28 重建） | 离线部署包：**102 条目 / 13.4 MB**，md5 `4ec0866711140500d354513aeb6c12e6`；**glibc ≥ 2.28**（Debian 10 构建；旧 2.38 版 76 文件 / 17.0 MB / md5 `13dac835…` 已被取代）|
 | 源码包（`git archive`） | 待打 | 主干 `40cc3e2`，打包复检 **225 条目 / 0 编译产物** |
 | `docs/` 全套 | 在库内 | 契约 v1.7、验收与复盘、答辩口述稿、离线部署、M4–M7 交付说明 |
 
