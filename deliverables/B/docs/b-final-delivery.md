@@ -145,7 +145,7 @@ python scripts/bench_stages.py --lines 100000
 
 | # | 项 | 状态 | 说明 |
 |---|---|---|---|
-| 1 | 离线包支持 glibc ≤ 2.35 | **已改善（12-28：2.38 → 2.28）** | 在 WSL2 已装 Docker 的 Debian 10 容器重建（`--max-glibc 2.28` 实测通过；自证 6/6、靶场 14 条；zip 102 条目 / 13.4 MB / md5 `4ec08667…`）。覆盖 Ubuntu 20.04+/22.04、Debian 10+、RHEL/Rocky 8+、麒麟 V10、UOS；**仍不支持 glibc < 2.28**（CentOS 7 2.17 需更老构建机）。步骤见 `docs/m8-offline-deploy.md §8.1` |
+| 1 | 离线包支持 glibc ≤ 2.35 | **已解决（12-28：2.38 → 2.28 → 2.17 两跳）** | 先 Debian 10 容器到 2.28，再 CentOS 7 基座（manylinux2014 + 自编译 `--enable-shared` CPython 3.10.12 / OpenSSL 1.1.1k）到 **2.17**：`--max-glibc 2.17` 实测通过，自证 6/6、靶场 14 条；zip **101 条目 / 21.3 MB / md5 `0579a5ca…`**。文档列出的发行版全部可跑（**含 CentOS 7 / RHEL 7**），仅 glibc < 2.17 的 EOL 系统例外。步骤见 `docs/m8-offline-deploy.md §8.1 / §8.2` |
 | 2 | 目录权限位在 Windows 上采不到 | 边界 | `stat().st_mode` 恒 0；报告里作为"未判定"单列，不当"没问题" |
 | 3 | 只认 `\n` 换行 | 边界 | 旧 Mac 风格 `\r` 日志会变成一行；现在会发警告，不自动转（转了就改字节，哈希失效）|
 | 4 | 断点复用信 `size+mtime(+inode)` | 边界 | 巡检中断窗口内被 `cp -p` 改文件会漏报 —— 这是"续检"的原生代价，可关掉续检 |
@@ -171,4 +171,4 @@ python scripts/bench_stages.py --lines 100000
 ## 七、一句话总结
 
 B 侧的 22 条需求**全部有实现、有专属用例、有可复现的证据命令**；五条 P2 均有落点：FR-3.5（`trust`）、FR-8.3（`inspect diff`）、FR-9.3（哈希断点）由 B 完成，
-FR-4.4（热加载）与 FR-10.5（命令自带帮助，typer）由 A 侧覆盖。离线包 glibc 下限已从 2.38 压到 **2.28**（12-28 Debian 10 容器重建），仅 glibc < 2.28 的老发行版（CentOS 7 等）仍需更老构建机；`--max-glibc` 已把“假装支持”堵死。
+FR-4.4（热加载）与 FR-10.5（命令自带帮助，typer）由 A 侧覆盖。离线包 glibc 下限已从 2.38 压到 **2.17**（12-28 先在 Debian 10 到 2.28、再在 CentOS 7 基座自编译共享库 Python 3.10 到 2.17），文档列出的发行版全部能跑（含 CentOS 7 / RHEL 7）；`--max-glibc` 已把“假装支持”堵死。

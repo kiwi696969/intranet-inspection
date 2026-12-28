@@ -33,7 +33,7 @@
 | **AC-3** | 误报控制：影子运行期误报率 ≤10% | **无数据**（误报率的分母来自靶场 ground truth） | 影子模式本身可用（`dry_run` 默认开），但没有 ground truth 就算不出误报率 | ❌ **缺** |
 | **AC-4** | 性能达标：满足 NFR-1 全部指标 | 四项全达标 | 10 万行 1.8 s（≤60 s）、单机巡检 1.5 s（≤5 min）、增量 8.83%（≤30%）、峰值 283 MB（≤300 MB，余量 17 MB）| ✅ 过（余量薄，见 G3）|
 | **AC-5** | 证据完整性：抽查 10 条告警 100% 可复现 | 强于要求：全量可复现 | `inspect report --run` 回放，真机 11 条 ↔ 回放 11 条指纹逐条一致；`file_integrity` 带新旧哈希 | ✅ 过 |
-| **AC-6** | 离线部署：无外网、无 Python 机器上装得起来 | 装得上（**glibc ≥ 2.28**，12-28 重建） | WSL 24.04 实装：`env -i PATH=/nonexistent ./bin/inspect version` 退出码 0；6/6 自检 PASS；但 Ubuntu 22.04 / RHEL 8 / 麒麟 V10 / 统信 UOS 曾报 `GLIBC_2.38 not found`；12-28 已重建为 2.28（Ubuntu 20.04+/RHEL8+/麒麟/UOS 可跑，CentOS 7 2.17 仍不行） | ✅ **过（12-28 更新，见 G2）** |
+| **AC-6** | 离线部署：无外网、无 Python 机器上装得起来 | 装得上（**glibc ≥ 2.17**，12-28 重建） | WSL 24.04 实装：`env -i PATH=/nonexistent ./bin/inspect version` 退出码 0；6/6 自检 PASS；但 Ubuntu 22.04 / RHEL 8 / 麒麟 V10 / 统信 UOS 曾报 `GLIBC_2.38 not found`；12-28 两跳重建到 **2.17**（CentOS 7 / RHEL 7 / Ubuntu 18.04+ / 麒麟 / UOS 全可跑） | ✅ **过（12-28 更新，见 G2）** |
 | **AC-7** | 报告可用：HTML 可独立打开，无需联网 | 过 | 单文件 HTML，24 KB，样式与脚本内联，无 CDN 引用 | ✅ 过 |
 
 **4 过 / 1 部分过 / 2 缺。**
@@ -108,11 +108,12 @@ inspect report --fresh -c var/demo/config.yaml -o var/demo/r2
 
 ### G2 AC-6 离线包只装得上 glibc ≥ 2.38
 
-> **12-28 更新：已解到 2.28（不再是 2.38）。** 用本机 WSL2 里已装的 Docker 跑 `python:3.10-slim-buster`
-> （Debian 10）重建，`--max-glibc 2.28` 实测通过：`selfcheck` 6/6、靶场 14 条（10/3/1）、
-> zip 102 条目 / 13.4 MB / md5 `4ec0866711140500d354513aeb6c12e6`。覆盖 Ubuntu 20.04/22.04、Debian 10+、
-> RHEL/Rocky 8+、麒麟 V10、统信 UOS；**仍不支持 glibc < 2.28**（CentOS 7 2.17、Ubuntu 18.04、Debian 9）。
-> 重建命令见 `docs/m8-offline-deploy.md §8.1`。以下原文保留作当轮记录。
+> **12-28 更新：已解到 2.17（2.38 → 2.28 → 2.17 两跳）。** 先用 WSL2 已装 Docker 的 `python:3.10-slim-buster`（Debian 10）
+> 重建到 2.28（zip 102 条目 / 13.4 MB / md5 `4ec08667…`），再在 `quay.io/pypa/manylinux2014_x86_64`（CentOS 7 基座）里
+> 自编译 `--enable-shared` 的 CPython 3.10.12（OpenSSL 1.1.1k）重建到 **2.17**：`--max-glibc 2.17` 实测通过，
+> `selfcheck` 6/6、靶场 14 条（10/3/1），zip 101 条目 / 21.3 MB / md5 `0579a5cad1167d9e422b3b53acf533b3`。
+> 文档列出的发行版全部可跑（CentOS 7 / RHEL 7 / Ubuntu 18.04+ / Debian 9+ / RHEL 8+ / 麒麟 V10 / 统信 UOS），
+> 仅 glibc < 2.17 的 EOL 系统（CentOS 6 等）例外。重建命令见 `docs/m8-offline-deploy.md §8.1 / §8.2`。以下原文保留作当轮记录。
 
 - **卡在哪**：不是 PyInstaller 的选择，是构建机太新。`libpython3.12.so` / `libcrypto` / `libexpat` / `libreadline` / `libsqlite3` 里 5 个 `__isoc23_*` 符号（C23 兼容）把下限顶到 2.38。
 - **影响面**：Ubuntu 22.04（2.35）、Ubuntu 20.04（2.31）、RHEL/Rocky 8（2.28）、CentOS 7（2.17）、麒麟 V10 / 统信 UOS（2.28–2.31）**全部装不上**。也就是说，**现场和评委的机器大概率装不上**。
